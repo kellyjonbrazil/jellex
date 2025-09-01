@@ -228,7 +228,6 @@ root_container = HSplit(
 )
 
 layout = Layout(root_container)
-query.insert_text('_')
 
 
 # Application
@@ -236,6 +235,8 @@ app = Application(key_bindings=kb,
                   layout=layout,
                   mouse_support=True,
                   full_screen=True)
+
+app.pre_run_callables.append(lambda: query.insert_text("_"))
 
 
 @kb.add('c-c')
