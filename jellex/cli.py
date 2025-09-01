@@ -36,7 +36,7 @@ parser.add_argument('filename',
                     help='JSON or JSON Lines file to open')
 args = parser.parse_args()
 
-opts.nulls = True
+opts.nulls = True  # type: ignore[assignment]
 
 try:
     with open(args.filename) as file:
@@ -98,7 +98,7 @@ def get_json(query):
     except Exception as e:
         exception_name = e.__class__.__name__.replace('<', '').replace('>', '')
         exception_message = str(e).replace('<', '').replace('>', '')
-        status_text = to_formatted_text(HTML(f'<red><b>{exception_name}:</b></red>\n<red>{exception_message}</red>'))
+        status_text = to_formatted_text(HTML(f'<red><b>{exception_name}:</b></red>\n<red>{exception_message}</red>'))  # type: ignore[assignment]
 
 
 def get_schema():
@@ -232,7 +232,7 @@ query.insert_text('_')
 
 
 # Application
-app = Application(key_bindings=kb,
+app = Application(key_bindings=kb,  # type: ignore[var-annotated]
                   layout=layout,
                   mouse_support=True,
                   full_screen=True)
@@ -245,7 +245,7 @@ def exit_(event):
     event.app.exit(result=query.text)
 
 
-def main():
+def main() -> None:
     result = app.run()
     result = result.replace("'", '"').strip()
 
