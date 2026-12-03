@@ -2,6 +2,8 @@
 
 import sys
 import argparse
+import collections.abc
+import json
 from json.decoder import JSONDecodeError
 import jellex
 from jello.lib import opts, load_json, pyquery, Json, Schema
@@ -15,6 +17,7 @@ from prompt_toolkit import Application
 from prompt_toolkit.formatted_text import to_formatted_text, HTML
 from prompt_toolkit.widgets import Frame, TextArea
 from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.document import Document
 from prompt_toolkit.layout import ScrollablePane, Dimension, ConditionalContainer
 from prompt_toolkit.layout.containers import VSplit, HSplit, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
@@ -56,6 +59,9 @@ del file_text
 json_out = Json()
 schema_out = Schema()
 
+# only render the first 10,000 chars for performance reasons for now
+MAX_OUTPUT_CHARS = 10000
+
 
 def get_item_stats(item):
     items = 0
@@ -81,19 +87,79 @@ def get_item_stats(item):
     return to_formatted_text(HTML(f'<green><b>items:</b></green> {items}\n<green><b>item size:</b></green> {size}'))
 
 
-def get_json(query):
-    """Updates response, last_output, and status_text"""
-    global last_output
-    global status_text
-    global response
+_NO_ITEM = object()
+
+
+def take_generator_items(generator):
+    """
+    Pull items from a generator one at a time, only until the Viewer is
+    full, so long-running or endless generators still show their first
+    items. Returns the items taken, their JSON Lines output, their schema,
+    and whether the generator had more items than were taken.
+    """
+    items = []
+    lines = []
+    total = 0
+    more = False
 
     try:
-        response = pyquery(jdata, query)
-        output = json_out.create_json(response)
+        for item in generator:
+            # jello 2.0.0+ already converts DotMaps back to dicts
+            if isinstance(item, DotMap):
+                item = item.toDict()
 
-        # only return the first 10,000 chars for performance reasons for now
-        last_output = output[:10000]
+            # one compact JSON line per item, like `jello -l`
+            line = json.dumps(item, separators=(',', ':'), ensure_ascii=False)
+            items.append(item)
+            lines.append(line)
+            total += len(line) + 1
+
+            if total >= MAX_OUTPUT_CHARS:
+                # stop here: the remaining items are never computed
+                more = next(generator, _NO_ITEM) is not _NO_ITEM
+                break
+    finally:
+        if hasattr(generator, 'close'):
+            generator.close()
+
+    # the schema of the items taken has the same _[0], _[1]... paths that
+    # `jello -s` prints for a generator
+    return items, '\n'.join(lines), schema_out.create_schema(items), more
+
+
+def get_generator_stats(items, more):
+    count = f'{len(items)}+' if more else f'{len(items)}'
+    kind = 'generator (more items not shown)' if more else 'generator'
+    return to_formatted_text(HTML(f'<green><b>items:</b></green> {count}\n<green><b>type:</b></green> {kind}'))
+
+
+def get_json(query):
+    """Updates response, last_output, last_schema_output, and status_text"""
+    global last_output
+    global last_schema_output
+    global status_text
+    global response
+    global response_is_generator
+
+    try:
+        result = pyquery(jdata, query)
+
+        if isinstance(result, collections.abc.Iterator):
+            # show generator output as JSON Lines, like `jello -l`
+            items, output, schema, more = take_generator_items(result)
+            response = items
+            response_is_generator = True
+            last_output = output[:MAX_OUTPUT_CHARS]
+            last_schema_output = schema[:MAX_OUTPUT_CHARS]
+            status_text = get_generator_stats(items, more)
+            return
+
+        response = result
+        response_is_generator = False
+        output = json_out.create_json(response)
+        last_output = output[:MAX_OUTPUT_CHARS]
         status_text = get_item_stats(response)
+        get_schema()
 
     except Exception as e:
         exception_name = e.__class__.__name__.replace('<', '').replace('>', '')
@@ -108,8 +174,7 @@ def get_schema():
 
     try:
         output = schema_out.create_schema(response)
-        # only return the first 10,000 chars for performance reasons for now
-        last_schema_output = output[:10000]
+        last_schema_output = output[:MAX_OUTPUT_CHARS]
     except Exception:
         pass
 
@@ -121,8 +186,8 @@ last_output = ''
 last_schema_output = ''
 status_text = ''
 response = None
+response_is_generator = False
 get_json(query.text)
-get_schema()
 
 
 def get_completions():
@@ -140,9 +205,8 @@ def get_completions():
 
 
 def update_viewer_window(event):
-    # get new JSON output
+    # get new JSON output and schema
     get_json(query.text)
-    get_schema()
 
     # re-render the viewer window
     global viewer_window
@@ -228,7 +292,10 @@ root_container = HSplit(
 )
 
 layout = Layout(root_container)
-query.insert_text('_')
+
+# Set the starting query with the cursor at the end. (insert_text() would
+# start the completer, which needs a running event loop on Python 3.14+.)
+query.document = Document('_')
 
 
 # Application
@@ -249,12 +316,15 @@ def main():
     result = app.run()
     result = result.replace("'", '"').strip()
 
+    # print generator results as they are produced, like the Viewer does
+    jello_cmd = 'jello -l' if response_is_generator else 'jello'
+
     if result == '' or result == '_':
-        print(f"Your query:\n\njello _\n")
+        print(f"Your query:\n\n{jello_cmd} _\n")
     elif '\n' in result:
-        print(f"Your query:\n\njello '\\\n{result}'\n")
+        print(f"Your query:\n\n{jello_cmd} '\\\n{result}'\n")
     else:
-        print(f"Your query:\n\njello '{result}'\n")
+        print(f"Your query:\n\n{jello_cmd} '{result}'\n")
 
 
 if __name__ == '__main__':

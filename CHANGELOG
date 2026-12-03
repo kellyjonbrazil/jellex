@@ -1,5 +1,10 @@
 jellex changelog
 
+20261202 v0.7.0
+- Show generator results (e.g. queries that use `yield`, new in jello v2.0.0) as JSON Lines. Items are produced only until the Viewer is full, so endless generators work
+- Suggest `jello -l` for generator queries on exit
+- Fix startup crash on Python 3.14
+
 20231023 v0.5.7
 - Hardcode prompt-toolkit version
 
