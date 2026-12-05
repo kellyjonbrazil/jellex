@@ -277,28 +277,95 @@ class CompletionTests(unittest.TestCase):
     def setUp(self):
         self.c = cli()
 
+    def tearDown(self):
+        self.type_query('_')
+
+    def type_query(self, text):
+        """Set the query text as typing does: the query runs, and completions are for this text"""
+        from prompt_toolkit.document import Document
+        self.c.query.document = Document(text)
+
+    def complete(self, text):
+        """What Tab offers at the end of text"""
+        from prompt_toolkit.completion import CompleteEvent
+        from prompt_toolkit.document import Document
+        self.type_query(text)
+        return [x.text for x in self.c.item_completer.get_completions(Document(text), CompleteEvent())]
+
     def test_dict_keys(self):
-        self.c.get_json('_')
-        self.assertEqual(['foo', 'flag', 'num'], self.c.get_completions())
+        self.assertEqual(['foo', 'flag'], self.complete('_.f'))
+        self.assertEqual(['num'], self.complete('_.n'))
 
     def test_list_indexes(self):
-        self.c.get_json('_.foo')
-        self.assertEqual(['[0]', '[1]'], self.c.get_completions())
+        self.assertEqual(['[0]', '[1]'], self.complete('_.foo['))
+
+    def test_keys_after_a_key_was_typed(self):
+        """
+        Completions came from the last result that worked: after `_.flag`,
+        `_.f` offered nothing, because the last result was true
+        """
+        self.type_query('_.flag')
+        self.assertEqual(['foo', 'flag'], self.complete('_.f'))
+        self.type_query('_.foo')
+        self.assertEqual(['foo', 'flag'], self.complete('_.f'))
+
+    def test_nested_path(self):
+        self.assertEqual(['name', 'n'], self.complete('_.foo[1].n'))
+        self.assertEqual(['name', 'n'], self.complete('_["foo"][-1].n'))
+        self.assertEqual(['name', 'n'], self.complete("_['foo'] [0].n"))
+
+    def test_path_in_an_expression(self):
+        self.assertEqual(['foo', 'flag'], self.complete('len(_.f'))
+        self.assertEqual(['name', 'n'], self.complete('[_.foo[0].n'))
+
+    def test_path_not_in_the_data(self):
+        self.assertEqual([], self.complete('_.nope.n'))
+        self.assertEqual([], self.complete('_.num.n'))
+        self.assertEqual([], self.complete('_.foo[5].n'))
+        self.assertEqual([], self.complete('_.foo.n'))
+
+    def test_other_queries_use_the_last_result(self):
+        self.type_query('[x for x in _.foo][0]')
+        self.assertEqual(['name'], self.complete('[x for x in _.foo][0].na'))
 
     def test_only_string_keys(self):
         """Keys like 1 or None crashed the completer (`x = {1:1}` in jello 2.1.0)"""
-        self.c.get_json('{1: "a", "b": 2, None: 3, 1.5: 4}')
+        self.type_query('{1: "a", "b": 2, None: 3, 1.5: 4}')
         self.assertEqual(['b'], self.c.get_completions())
 
     def test_completer_with_non_string_keys(self):
+        self.type_query('[{1: "a", "bee": 2}][0]')
+        self.assertEqual(['bee'], self.complete('[{1: "a", "bee": 2}][0].b'))
+
+    def test_dot_with_nothing_after_it(self):
+        self.assertEqual(['foo', 'flag', 'num'], self.complete('_.'))
+        self.assertEqual(['name', 'n'], self.complete('_.foo[1].'))
+        self.assertEqual(['foo', 'flag', 'num'], self.complete('len(_.'))
+
+    def test_no_indexes_after_a_dot(self):
+        self.assertEqual([], self.complete('_.foo.'))
+
+    def test_partial_index(self):
+        self.assertEqual(['[1]'], self.complete('_.foo[1'))
+        self.type_query('list(range(30))')
+        self.assertEqual(['[2]', '[20]', '[21]', '[22]', '[23]', '[24]', '[25]', '[26]', '[27]', '[28]', '[29]'],
+                         self.complete('list(range(30))[2'))
+
+    def test_no_indexes_for_a_dict(self):
+        self.assertEqual([], self.complete('_['))
+
+    def test_completion_replaces_only_what_was_typed(self):
         from prompt_toolkit.completion import CompleteEvent
         from prompt_toolkit.document import Document
-        self.c.get_json('{1: "a", "bee": 2}')
-        found = [x.text for x in self.c.item_completer.get_completions(Document('_.b'), CompleteEvent())]
-        self.assertEqual(['bee'], found)
+        found = {x.text: x.start_position for x in
+                 self.c.item_completer.get_completions(Document('_.fo'), CompleteEvent())}
+        self.assertEqual({'foo': -2}, found)
+        found = {x.text: x.start_position for x in
+                 self.c.item_completer.get_completions(Document('_.'), CompleteEvent())}
+        self.assertEqual({'foo': 0, 'flag': 0, 'num': 0}, found)
 
     def test_scalar_has_no_completions(self):
-        self.c.get_json('5')
+        self.type_query('5')
         self.assertEqual([], self.c.get_completions())
 
 

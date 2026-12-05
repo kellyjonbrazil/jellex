@@ -3,9 +3,14 @@
 import os
 import sys
 import argparse
+import ast
+import gc
 import collections.abc
 import json
+import re
 import textwrap
+import threading
+import time
 from json.decoder import JSONDecodeError
 import jellex
 import jello
@@ -36,11 +41,15 @@ from prompt_toolkit.layout.containers import VSplit, HSplit, Window, Float, Floa
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.margins import NumberedMargin
 from prompt_toolkit.layout.layout import Layout
-from prompt_toolkit.completion import WordCompleter
+from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.bindings.focus import focus_next
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.lexers import PygmentsLexer
 from prompt_toolkit.filters import Condition, has_focus
+from prompt_toolkit.key_binding.bindings import mouse as mouse_bindings
+from prompt_toolkit.mouse_events import MouseButton, MouseEventType, MouseModifier
+from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.input.defaults import create_input
 
 
@@ -106,7 +115,11 @@ else:
         sys.exit(1)
 
 del input_text
-json_out = Json()
+
+# The loaded data never changes, so keep the garbage collector from scanning
+# it: a full scan of a large file holds up the TUI (e.g. 0.35s for 35MB)
+# while a query runs in the background.
+gc.freeze()
 schema_out = Schema()
 
 # The Viewer and Schema windows show at most this many characters, and only
@@ -240,47 +253,85 @@ def get_generator_stats(items, more):
     return to_formatted_text(HTML(f'<green><b>items:</b></green> {count}\n<green><b>type:</b></green> {kind}'))
 
 
-def get_json(query):
-    """Updates response, last_output, status_text, and the schema if it is shown"""
+def run_query(query_text, with_schema):
+    """
+    Run a query and format its output for the windows. It changes no shared
+    state (and uses its own jello Json and Schema objects), so it can run in a
+    worker thread. Returns a dict for apply_result().
+    """
+    try:
+        result = pyquery(jdata, query_text)
+
+        if isinstance(result, collections.abc.Iterator):
+            # show generator output as JSON Lines, like `jello -l`
+            items, output, more = take_generator_items(result)
+            # the schema of the items taken has the same _[0], _[1]... paths
+            # that `jello -s` prints for a generator
+            data = items
+            done = {'response': items,
+                    'is_generator': True,
+                    'output': cut_output(output)[0],
+                    'status': get_generator_stats(items, more)}
+
+        else:
+            data, trimmed = trim_for_display(result)
+            output, cut = cut_output(Json().create_json(data))
+            done = {'response': result,
+                    'is_generator': False,
+                    'output': output,
+                    'status': get_item_stats(result, output, trimmed or cut)}
+
+        done['display_data'] = data
+        done['schema'] = None
+        if with_schema:
+            try:
+                done['schema'] = cut_output(Schema().create_schema(data))[0]
+            except Exception:
+                pass
+
+        return done
+
+    except Exception as e:
+        exception_name = e.__class__.__name__.replace('<', '').replace('>', '')
+        exception_message = str(e).replace('<', '').replace('>', '')
+        return {'error': to_formatted_text(HTML(f'<red><b>{exception_name}:</b></red>\n<red>{exception_message}</red>'))}
+
+
+def apply_result(done):
+    """
+    Use the result of run_query(). After an error, only the Status window
+    changes: the last good output stays.
+    """
     global last_output
+    global last_schema_output
     global status_text
     global response
     global response_is_generator
     global display_data
     global schema_is_current
 
-    try:
-        result = pyquery(jdata, query)
+    if 'error' in done:
+        status_text = done['error']
+        return
 
-        if isinstance(result, collections.abc.Iterator):
-            # show generator output as JSON Lines, like `jello -l`
-            items, output, more = take_generator_items(result)
-            response = items
-            response_is_generator = True
-            # the schema of the items taken has the same _[0], _[1]... paths
-            # that `jello -s` prints for a generator
-            display_data = items
-            last_output = cut_output(output)[0]
-            status_text = get_generator_stats(items, more)
+    response = done['response']
+    response_is_generator = done['is_generator']
+    display_data = done['display_data']
+    last_output = done['output']
+    status_text = done['status']
 
-        else:
-            # format first: if it fails, the last good output stays
-            data, trimmed = trim_for_display(result)
-            output, cut = cut_output(json_out.create_json(data))
-            response = result
-            response_is_generator = False
-            display_data = data
-            last_output = output
-            status_text = get_item_stats(response, last_output, trimmed or cut)
-
+    if done['schema'] is not None:
+        last_schema_output = done['schema']
+        schema_is_current = True
+    else:
         schema_is_current = False
         if show_schema:
             get_schema()
 
-    except Exception as e:
-        exception_name = e.__class__.__name__.replace('<', '').replace('>', '')
-        exception_message = str(e).replace('<', '').replace('>', '')
-        status_text = to_formatted_text(HTML(f'<red><b>{exception_name}:</b></red>\n<red>{exception_message}</red>'))
+
+def get_json(query_text):
+    """Run a query now and update the output, status, and the schema if it is shown"""
+    apply_result(run_query(query_text, show_schema))
 
 
 def get_schema():
@@ -309,50 +360,217 @@ show_schema = False
 get_json(query.text)
 
 
-def get_completions():
-    global response
-    try:
-        if response:
-            if isinstance(response, (dict, DotMap)):
-                # only string keys: the completer needs strings, and keys like
-                # 1 or None (e.g. from `{1: 1}`) can't be used with dot notation
-                return [key for key in response.keys() if isinstance(key, str)]
-            if isinstance(response, list):
-                item_list = []
-                for i, item in enumerate(response):
-                    item_list.append(f'[{i}]')
-                return item_list
-    except Exception:
-        # a completion problem should never crash the TUI
-        pass
+MAX_INDEX_COMPLETIONS = 1000
 
+
+# the part of a query being completed: `.name`, `.`, or `[...`
+_TYPED_PART = re.compile(r'(\.[A-Za-z_]\w*|\.|\[[^\[\]]*)$')
+# a simple path into the input data, like _.a[0]["b c"], at the end of the text
+_TRAILING_PATH = re.compile(r'(?<![\w.\])])_(?:\s*\.\s*[A-Za-z_]\w*|\s*\[[^\[\]]*\])*$')
+_PATH_PART = re.compile(r'''\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*(-?\d+|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*\])''')
+
+
+def resolve_path(path):
+    """
+    Find the value of a simple path like _.a[0]["b c"] in the input data,
+    without running a query. Returns ('found', value), ('missing', None) if
+    the path is not in the data, or ('complex', None) if the path has other
+    parts, like _[i] or _[1:3].
+    """
+    value = jdata
+    pos = 1
+    while pos < len(path):
+        part = _PATH_PART.match(path, pos)
+        if not part:
+            return 'complex', None
+        name, index = part.groups()
+        try:
+            if name is not None:
+                if not isinstance(value, dict):
+                    return 'missing', None
+                value = value[name]
+            else:
+                value = value[ast.literal_eval(index)]
+        except (KeyError, IndexError, TypeError):
+            return 'missing', None
+        pos = part.end()
+
+    return 'found', value
+
+
+def completion_source(text, typed):
+    """
+    The value whose keys or indexes complete the query text: for
+    `_.a[0].na`, the value of _.a[0] in the input data. (Not the last
+    result: after `_.name` and then `_.n`, that is the name string.) For
+    other queries, e.g. `x.n` in a comprehension, the last result.
+    """
+    if typed:
+        path = _TRAILING_PATH.search(text[:typed.start()])
+        if path:
+            status, value = resolve_path(path.group())
+            if status != 'complex':
+                return value
+
+    return response
+
+
+def keys_of(value):
+    # only string keys: the completer needs strings, and keys like 1 or None
+    # (e.g. from `{1: 1}`) can't be used with dot notation
+    if isinstance(value, (dict, DotMap)):
+        return [key for key in value.keys() if isinstance(key, str)]
     return []
 
 
-def update_viewer_window(event):
-    # get new JSON output and schema
-    get_json(query.text)
+def indexes_of(value):
+    # a longer list of completions is slow to match and to show
+    if isinstance(value, list):
+        return [f'[{i}]' for i in range(min(len(value), MAX_INDEX_COMPLETIONS))]
+    return []
 
-    # re-render the viewer window
-    global viewer_window
+
+def completion_words(text):
+    """
+    The completions for the query text before the cursor, and the part of
+    the text they replace. After a dot, the keys of the value before it,
+    also for a dot with nothing after it yet (`_.`). After `[`, the indexes.
+    """
+    try:
+        typed = _TYPED_PART.search(text)
+        value = completion_source(text, typed)
+        if typed and typed.group().startswith('.'):
+            return keys_of(value), typed.group()[1:]
+        if typed:
+            return indexes_of(value), typed.group()
+        word = re.search(r'\w*$', text).group()
+        return keys_of(value) or indexes_of(value), word
+    except Exception:
+        # a completion problem should never crash the TUI
+        return [], ''
+
+
+def get_completions():
+    """The completions for the query at the cursor"""
+    return completion_words(query.document.text_before_cursor)[0]
+
+
+class QueryCompleter(Completer):
+    def get_completions(self, document, complete_event):
+        words, typed = completion_words(document.text_before_cursor)
+        for word in words:
+            if word.startswith(typed):
+                yield Completion(word, start_position=-len(typed))
+
+
+def refresh_windows():
     viewer_window.text = last_output
-
-    # re-render the schema window
-    global schema_window
     schema_window.text = last_schema_output
-
-    # re-render the status window
-    global status_window
     status_window.content = FormattedTextControl(status_text)
 
 
-item_completer = WordCompleter(words=get_completions)
+# Queries run in a worker thread, so typing never waits for them. One query
+# runs at a time: text typed meanwhile is run next, as one query. A thread
+# can't be stopped, so a query that runs longer than this is abandoned (its
+# result is ignored) when there is newer text to run.
+ABANDON_QUERY_SECONDS = 2
+
+app = None              # the Application, once it is created
+query_runs = 0          # queries started; only the latest one's result is used
+query_started = None    # time.monotonic() of the running query, or None
+waiting_query = None    # query text still to run, or None
+retry_scheduled = False
+
+
+def update_viewer_window(event):
+    loop = app.loop if app is not None and app.is_running else None
+
+    if loop is None:
+        # before the TUI starts: run the query now
+        get_json(query.text)
+        refresh_windows()
+        return
+
+    global waiting_query
+    waiting_query = query.text
+    start_waiting_query()
+
+
+def start_waiting_query():
+    global waiting_query, query_runs, query_started, retry_scheduled
+
+    if waiting_query is None:
+        return
+
+    if query_started is not None:
+        running_for = time.monotonic() - query_started
+        if running_for < ABANDON_QUERY_SECONDS:
+            # start when the running query finishes, or when it can be abandoned
+            if not retry_scheduled:
+                retry_scheduled = True
+                app.loop.call_later(ABANDON_QUERY_SECONDS - running_for, retry_waiting_query)
+            return
+
+    query_text, waiting_query = waiting_query, None
+    query_runs += 1
+    run_id = query_runs
+    query_started = time.monotonic()
+    loop = app.loop
+    with_schema = show_schema
+
+    def work():
+        done = run_query(query_text, with_schema)
+        try:
+            loop.call_soon_threadsafe(finish_query, run_id, done)
+        except RuntimeError:
+            # the TUI has exited and its event loop is closed
+            pass
+
+    threading.Thread(target=work, daemon=True).start()
+    app.invalidate()
+
+
+def retry_waiting_query():
+    global retry_scheduled
+    retry_scheduled = False
+    start_waiting_query()
+
+
+def finish_query(run_id, done):
+    global query_started
+
+    if run_id != query_runs:
+        # an abandoned query: a newer one has started
+        return
+
+    query_started = None
+    apply_result(done)
+    refresh_windows()
+    start_waiting_query()
+    app.invalidate()
+
+
+item_completer = QueryCompleter()
 query = Buffer(on_text_changed=update_viewer_window,
                completer=item_completer,
                complete_while_typing=True)
 
 kb = KeyBindings()
 kb.add('c-\\')(focus_next)
+
+
+@kb.add('tab', filter=has_focus(query))
+def complete_query(event):
+    """
+    Fill in the next completion. (prompt-toolkit's Tab first fills in only
+    what all the completions share, which jellex shows as no change, since
+    it has no completion menu.)
+    """
+    buffer = event.current_buffer
+    if buffer.complete_state:
+        buffer.complete_next()
+    else:
+        buffer.start_completion(select_first=True)
 
 # Editor Window
 editor_window = Window(content=BufferControl(buffer=query,
@@ -401,11 +619,94 @@ def toggle_schema(event):
         schema_window.text = last_schema_output
 
 
+# Horizontal scrolling with the mouse
+HORIZONTAL_SCROLL_COLUMNS = 4
+
+# Terminals send a sideways trackpad swipe or tilt wheel as mouse buttons 6
+# and 7, which prompt-toolkit 3.0.36 does not know. Read them as Shift +
+# wheel, which scrolls sideways.
+_sgr_events = getattr(mouse_bindings, 'xterm_sgr_mouse_events', None)
+if isinstance(_sgr_events, dict):
+    _sgr_events.setdefault((66, 'M'), (MouseButton.NONE, MouseEventType.SCROLL_UP, frozenset({MouseModifier.SHIFT})))
+    _sgr_events.setdefault((67, 'M'), (MouseButton.NONE, MouseEventType.SCROLL_DOWN, frozenset({MouseModifier.SHIFT})))
+
+
+def enable_horizontal_scrolling(window, buffer):
+    """
+    Scroll the window left and right with Shift + mouse wheel, a horizontal
+    wheel, or a sideways trackpad swipe. Returns a function that scrolls it
+    by a number of columns (negative: to the left), for keys.
+
+    prompt-toolkit sets the horizontal scroll on every redraw to show the
+    cursor, so the scroll set with the mouse is applied after that. It is
+    kept while the cursor stays where it was (vertical scrolling may move
+    it), and dropped when the cursor is moved by typing, keys, or a click.
+    """
+    state = {'offset': None, 'cursor': None}
+    default_mouse_handler = window._mouse_handler
+    default_scroll = window._scroll_without_linewrapping
+
+    def scroll_by(columns):
+        start = window.horizontal_scroll if state['offset'] is None else state['offset']
+        state['offset'] = max(0, start + columns)
+        state['cursor'] = buffer.cursor_position
+
+    def mouse_handler(mouse_event):
+        scrolling = mouse_event.event_type in (MouseEventType.SCROLL_UP, MouseEventType.SCROLL_DOWN)
+        if scrolling and MouseModifier.SHIFT in getattr(mouse_event, 'modifiers', ()):
+            scroll_by(-HORIZONTAL_SCROLL_COLUMNS if mouse_event.event_type == MouseEventType.SCROLL_UP
+                      else HORIZONTAL_SCROLL_COLUMNS)
+            return None
+
+        result = default_mouse_handler(mouse_event)
+        if scrolling:
+            state['cursor'] = buffer.cursor_position
+        return result
+
+    def scroll_without_linewrapping(ui_content, width, height):
+        default_scroll(ui_content, width, height)
+        if state['offset'] is None:
+            return
+        if buffer.cursor_position != state['cursor']:
+            state['offset'] = None
+            return
+        widest = max((get_cwidth(line) for line in buffer.document.lines), default=0)
+        state['offset'] = min(state['offset'], max(0, widest - width + 1))
+        window.horizontal_scroll = state['offset']
+
+    window._mouse_handler = mouse_handler
+    window._scroll_without_linewrapping = scroll_without_linewrapping
+    return scroll_by
+
+
+enable_horizontal_scrolling(editor_window, query)
+scroll_viewer = enable_horizontal_scrolling(viewer_window.window, viewer_window.buffer)
+scroll_schema = enable_horizontal_scrolling(schema_window.window, schema_window.buffer)
+
+
+@kb.add('s-left')
+@kb.add('s-right')
+def scroll_sideways(event):
+    """
+    Scroll the Viewer (or the Schema, when it has focus) left or right by
+    half its width, also while typing in the Editor. For terminals that do
+    not send sideways swipes, like macOS Terminal.app.
+    """
+    if event.app.layout.has_focus(schema_window):
+        window, scroll_by = schema_window.window, scroll_schema
+    else:
+        window, scroll_by = viewer_window.window, scroll_viewer
+
+    info = window.render_info
+    columns = max(1, info.window_width // 2) if info else 20
+    scroll_by(-columns if event.key_sequence[0].key == Keys.ShiftLeft else columns)
+
+
 # Status Window
 status_dimension = Dimension(min=2, max=2, preferred=2)
 status_window = Window(content=FormattedTextControl(status_text),
                        height=status_dimension)
-status = Frame(title='Status (F1 or Ctrl-O: help)',
+status = Frame(title=lambda: 'Status (running query...)' if query_started is not None else 'Status (F1 or Ctrl-O: help)',
                body=status_window)
 
 
@@ -416,14 +717,14 @@ HELP_TEXT = '''\
  Ctrl-S           Show or hide the Schema window
  Ctrl-\\           Move focus: Editor, Viewer, Schema
  Tab              Complete key names and list indexes
- Mouse            Click a window to focus it, or scroll it
+ Mouse            Click to focus; wheel scrolls (Shift: sideways)
+ Shift-Left/Right Scroll the Viewer (or Schema) sideways
 
  Editor
  Enter            New line (queries can have several lines)
  Ctrl-A, Ctrl-E   Start, end of line
  Alt-B, Alt-F     Back, forward one word
- Ctrl-K           Delete to the end of the line
- Ctrl-U           Delete to the start of the line
+ Ctrl-K, Ctrl-U   Delete to the end, start of the line
  Ctrl-W           Delete the word before the cursor
  Ctrl-Y           Paste what was last deleted or copied
  Ctrl-_           Undo

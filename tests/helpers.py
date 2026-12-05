@@ -136,6 +136,7 @@ ANSI_ESCAPE = re.compile(r'\x1b(\[[0-9;?<>=]*[ -/]*[@-~]|[@-Z\\-_]|\][^\x07]*\x0
 
 KEYS = {
     'backspace': b'\x7f',
+    'tab': b'\t',
     'enter': b'\r',
     'escape': b'\x1b',
     'f1': b'\x1bOP',

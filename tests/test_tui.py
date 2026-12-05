@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import sys
 import unittest
 
@@ -36,6 +37,110 @@ class WindowTests(unittest.TestCase):
         py_ver = '.'.join(str(n) for n in sys.version_info[:3])
         self.assertEqual(f'Help: jellex {jellex.__version__}, jello {jello.__version__}, py {py_ver}',
                          self.c.help_title)
+
+
+class HorizontalScrollTests(unittest.TestCase):
+    """Shift + mouse wheel, a horizontal wheel, or a sideways swipe scroll left and right"""
+
+    WIDTH = 40
+
+    def setUp(self):
+        import asyncio
+        self.c = cli()
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        self.text = '\n'.join(''.join(f'{i:03d}|' for i in range(30)) for _ in range(20))
+        self.c.viewer_window.text = self.text
+        self.window = self.c.viewer_window.window
+        self.render()
+
+    def tearDown(self):
+        import asyncio
+        self.c.viewer_window.text = self.c.last_output
+        self.render()
+        asyncio.set_event_loop(None)
+        self.loop.close()
+
+    def render(self):
+        """Set the scroll as a redraw does, and return the horizontal scroll"""
+        content = self.window.content.create_content(self.WIDTH, 10)
+        self.window._scroll(content, self.WIDTH, 10)
+        return self.window.horizontal_scroll
+
+    def wheel(self, down=True, shift=True, times=1):
+        from prompt_toolkit.data_structures import Point
+        from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType, MouseModifier
+        kind = MouseEventType.SCROLL_DOWN if down else MouseEventType.SCROLL_UP
+        modifiers = frozenset({MouseModifier.SHIFT}) if shift else frozenset()
+        for _ in range(times):
+            self.window._mouse_handler(MouseEvent(Point(0, 0), kind, MouseButton.NONE, modifiers))
+
+    def test_scroll_right_and_left(self):
+        step = self.c.HORIZONTAL_SCROLL_COLUMNS
+        self.assertEqual(0, self.render())
+        self.wheel(times=2)
+        self.assertEqual(2 * step, self.render())
+        self.wheel(down=False)
+        self.assertEqual(step, self.render())
+
+    def test_stays_in_the_text(self):
+        self.wheel(down=False, times=5)
+        self.assertEqual(0, self.render())
+        self.wheel(times=100)
+        self.assertEqual(len(self.text.splitlines()[0]) - self.WIDTH + 1, self.render())
+
+    def test_kept_while_scrolling_vertically(self):
+        self.wheel(times=2)
+        self.wheel(shift=False, times=3)
+        self.assertEqual(2 * self.c.HORIZONTAL_SCROLL_COLUMNS, self.render())
+
+    def test_moving_the_cursor_shows_the_cursor_again(self):
+        self.wheel(times=5)
+        self.render()
+        self.c.viewer_window.buffer.cursor_position = 1
+        # the cursor (column 1) is in view again
+        self.assertLessEqual(self.render(), 1)
+
+    def press(self, key, schema_focused=False):
+        """Shift-Left or Shift-Right, with the Editor (or the Schema) focused"""
+        from prompt_toolkit.key_binding.key_processor import KeyPress
+        from prompt_toolkit.keys import Keys
+        schema_window = self.c.schema_window
+
+        class Layout:
+            def has_focus(self, window):
+                return schema_focused and window is schema_window
+
+        class App:
+            layout = Layout()
+
+        class KeyEvent:
+            app = App()
+            key_sequence = [KeyPress(Keys.ShiftLeft if key == 'left' else Keys.ShiftRight)]
+
+        self.c.scroll_sideways(KeyEvent())
+
+    def test_shift_arrow_keys(self):
+        """Half the window width; 20 columns before the window was drawn"""
+        self.press('right')
+        self.assertEqual(20, self.render())
+        self.press('right')
+        self.assertEqual(40, self.render())
+        self.press('left')
+        self.assertEqual(20, self.render())
+
+    def test_shift_arrow_keys_scroll_the_focused_schema(self):
+        self.press('right', schema_focused=True)
+        self.assertEqual(0, self.render())
+
+    def test_horizontal_wheel_buttons_are_shift_wheel(self):
+        """Terminals send a sideways swipe or tilt wheel as buttons 6 and 7 (codes 66 and 67)"""
+        from prompt_toolkit.key_binding.bindings.mouse import xterm_sgr_mouse_events
+        from prompt_toolkit.mouse_events import MouseEventType, MouseModifier
+        left = xterm_sgr_mouse_events[(66, 'M')]
+        right = xterm_sgr_mouse_events[(67, 'M')]
+        self.assertEqual((MouseEventType.SCROLL_UP, frozenset({MouseModifier.SHIFT})), left[1:])
+        self.assertEqual((MouseEventType.SCROLL_DOWN, frozenset({MouseModifier.SHIFT})), right[1:])
 
 
 @unittest.skipUnless(HAS_PTY, 'needs a pseudo-terminal')
@@ -109,6 +214,60 @@ class TuiTests(unittest.TestCase):
         # the completer crashed here: then there was no exit hint
         tui.read(1)
         self.assertEqual("jello 'x = {1:1}'", tui.quit())
+
+    def test_tab_completion_after_a_key_was_typed(self):
+        """
+        After `_.flag`, `_.f` and Tab completed nothing: the completions
+        were from the last result (true), and the first Tab only filled in
+        what `foo` and `flag` share
+        """
+        tui = self.start([DATA_FILE])
+        tui.type('.flag')
+        for _ in range(3):
+            tui.key('backspace')
+        tui.key('tab')
+        self.assertEqual("jello '_.foo'", tui.quit())
+
+    def test_tab_cycles_through_completions(self):
+        tui = self.start([DATA_FILE])
+        tui.type('.f')
+        tui.key('tab')
+        tui.key('tab')
+        self.assertEqual("jello '_.flag'", tui.quit())
+
+    def test_tab_after_a_dot(self):
+        tui = self.start([DATA_FILE])
+        tui.type('.num')
+        for _ in range(3):
+            tui.key('backspace')
+        tui.key('tab')
+        tui.key('tab')
+        self.assertEqual("jello '_.flag'", tui.quit())
+
+    def test_tab_after_a_partial_index(self):
+        tui = self.start([DATA_FILE])
+        tui.type('.foo[1')
+        tui.key('tab')
+        tui.type('.n')
+        tui.key('tab')
+        self.assertEqual("jello '_.foo[1].name'", tui.quit())
+
+    def test_horizontal_scrolling_with_the_mouse(self):
+        tui = self.start([DATA_FILE])
+        # over the Viewer: Shift + wheel down, swipe right, swipe left, Shift + wheel up
+        for code in (69, 67, 66, 68):
+            os.write(tui.fd, f'\x1b[<{code};90;5M'.encode())
+            tui.read(0.1)
+        tui.type('.num')
+        self.assertEqual("jello '_.num'", tui.quit())
+
+    def test_shift_arrow_keys_do_not_change_the_query(self):
+        tui = self.start([DATA_FILE])
+        for code in (b'\x1b[1;2C', b'\x1b[1;2C', b'\x1b[1;2D'):
+            os.write(tui.fd, code)
+            tui.read(0.1)
+        tui.type('.num')
+        self.assertEqual("jello '_.num'", tui.quit())
 
     def test_help_window(self):
         for open_key, close_key in (('f1', 'q'), ('c-o', 'escape'), ('f1', 'f1'), ('c-o', 'c-o')):
