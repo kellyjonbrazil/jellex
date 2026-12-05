@@ -11,6 +11,7 @@ jellex changelog
 - Fix crash in tab completion when a query returns a dict with keys that are not strings (e.g. `{1: 1}`)
 - Faster queries on large data: only the part of the result shown in the Viewer and Schema windows is formatted (8.8s to 0.9s per keystroke for a 35MB file), and the schema is only built while the Schema window is shown
 - Cut long output at the end of a line, and show `item size: 10000+ (output truncated)` in the Status window when it is cut. For lists and dicts, `item size` is now the length of the JSON text
+- Make the Viewer and Schema windows read-only. Text can still be selected and copied (Ctrl-Space or mouse drag, then Alt-W) and pasted in the Editor (Ctrl-Y)
 
 20231023 v0.5.7
 - Hardcode prompt-toolkit version

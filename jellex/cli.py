@@ -368,7 +368,10 @@ editor = Frame(title='Editor',
 
 
 # Viewer Window
+# The Viewer and Schema can be scrolled and copied from, but not
+# edited. (Setting .text from the code still works.)
 viewer_window = TextArea(text=last_output,
+                         read_only=True,
                          wrap_lines=False,
                          scrollbar=True,
                          focus_on_click=True,
@@ -378,7 +381,8 @@ viewer = Frame(title='Viewer',
 
 
 # Schema Window
-schema_window = TextArea(text=last_output,
+schema_window = TextArea(text=last_schema_output,
+                         read_only=True,
                          wrap_lines=False,
                          scrollbar=True,
                          focus_on_click=True,
@@ -421,13 +425,13 @@ HELP_TEXT = '''\
  Ctrl-K           Delete to the end of the line
  Ctrl-U           Delete to the start of the line
  Ctrl-W           Delete the word before the cursor
- Ctrl-Y           Paste what was last deleted
+ Ctrl-Y           Paste what was last deleted or copied
  Ctrl-_           Undo
 
- Viewer and Schema
- Arrow keys       Move and scroll
- PgUp, PgDn       Scroll a page
-
+ Viewer and Schema (read-only)
+ Arrows, PgUp/Dn  Scroll
+ Ctrl-Space       Start selecting (or drag in the focused window)
+ Alt-W            Copy the selection, to paste in the Editor
  Esc, q, F1 or Ctrl-O closes this help'''
 
 help_window = Window(content=FormattedTextControl(HELP_TEXT, focusable=True),
