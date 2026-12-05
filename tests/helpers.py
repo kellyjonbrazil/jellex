@@ -30,13 +30,22 @@ HAS_PTY = sys.platform != 'win32'
 
 
 def cli():
-    """Import jellex.cli with the fixture file, once."""
+    """
+    Import jellex.cli with the fixture file, once. Its Application gets
+    prompt-toolkit's dummy input and output: the test runner may have no
+    terminal (on Windows, creating the console output then fails), and these
+    tests do not draw the TUI.
+    """
     if 'jellex.cli' not in sys.modules:
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import DummyInput
+        from prompt_toolkit.output import DummyOutput
+
         saved_argv = sys.argv
         sys.argv = ['jellex', DATA_FILE]
         try:
-            # prompt-toolkit warns when the test runner's STDIN is not a terminal
-            with contextlib.redirect_stderr(io.StringIO()):
+            with create_app_session(input=DummyInput(), output=DummyOutput()), \
+                    contextlib.redirect_stderr(io.StringIO()):
                 import jellex.cli  # noqa: F401
         finally:
             sys.argv = saved_argv
