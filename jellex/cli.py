@@ -44,6 +44,7 @@ from prompt_toolkit.layout.layout import Layout
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.bindings.focus import focus_next
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.lexers import PygmentsLexer
 from prompt_toolkit.filters import Condition, has_focus
 from prompt_toolkit.key_binding.bindings import mouse as mouse_bindings
@@ -633,7 +634,8 @@ if isinstance(_sgr_events, dict):
 def enable_horizontal_scrolling(window, buffer):
     """
     Scroll the window left and right with Shift + mouse wheel, a horizontal
-    wheel, or a sideways trackpad swipe.
+    wheel, or a sideways trackpad swipe. Returns a function that scrolls it
+    by a number of columns (negative: to the left), for keys.
 
     prompt-toolkit sets the horizontal scroll on every redraw to show the
     cursor, so the scroll set with the mouse is applied after that. It is
@@ -644,14 +646,16 @@ def enable_horizontal_scrolling(window, buffer):
     default_mouse_handler = window._mouse_handler
     default_scroll = window._scroll_without_linewrapping
 
+    def scroll_by(columns):
+        start = window.horizontal_scroll if state['offset'] is None else state['offset']
+        state['offset'] = max(0, start + columns)
+        state['cursor'] = buffer.cursor_position
+
     def mouse_handler(mouse_event):
         scrolling = mouse_event.event_type in (MouseEventType.SCROLL_UP, MouseEventType.SCROLL_DOWN)
         if scrolling and MouseModifier.SHIFT in getattr(mouse_event, 'modifiers', ()):
-            step = -HORIZONTAL_SCROLL_COLUMNS if mouse_event.event_type == MouseEventType.SCROLL_UP \
-                else HORIZONTAL_SCROLL_COLUMNS
-            start = window.horizontal_scroll if state['offset'] is None else state['offset']
-            state['offset'] = max(0, start + step)
-            state['cursor'] = buffer.cursor_position
+            scroll_by(-HORIZONTAL_SCROLL_COLUMNS if mouse_event.event_type == MouseEventType.SCROLL_UP
+                      else HORIZONTAL_SCROLL_COLUMNS)
             return None
 
         result = default_mouse_handler(mouse_event)
@@ -672,11 +676,30 @@ def enable_horizontal_scrolling(window, buffer):
 
     window._mouse_handler = mouse_handler
     window._scroll_without_linewrapping = scroll_without_linewrapping
+    return scroll_by
 
 
 enable_horizontal_scrolling(editor_window, query)
-enable_horizontal_scrolling(viewer_window.window, viewer_window.buffer)
-enable_horizontal_scrolling(schema_window.window, schema_window.buffer)
+scroll_viewer = enable_horizontal_scrolling(viewer_window.window, viewer_window.buffer)
+scroll_schema = enable_horizontal_scrolling(schema_window.window, schema_window.buffer)
+
+
+@kb.add('s-left')
+@kb.add('s-right')
+def scroll_sideways(event):
+    """
+    Scroll the Viewer (or the Schema, when it has focus) left or right by
+    half its width, also while typing in the Editor. For terminals that do
+    not send sideways swipes, like macOS Terminal.app.
+    """
+    if event.app.layout.has_focus(schema_window):
+        window, scroll_by = schema_window.window, scroll_schema
+    else:
+        window, scroll_by = viewer_window.window, scroll_viewer
+
+    info = window.render_info
+    columns = max(1, info.window_width // 2) if info else 20
+    scroll_by(-columns if event.key_sequence[0].key == Keys.ShiftLeft else columns)
 
 
 # Status Window
@@ -694,8 +717,8 @@ HELP_TEXT = '''\
  Ctrl-S           Show or hide the Schema window
  Ctrl-\\           Move focus: Editor, Viewer, Schema
  Tab              Complete key names and list indexes
- Mouse            Click to focus a window; wheel scrolls it
- Shift + wheel    Scroll left and right (or swipe sideways)
+ Mouse            Click to focus; wheel scrolls (Shift: sideways)
+ Shift-Left/Right Scroll the Viewer (or Schema) sideways
 
  Editor
  Enter            New line (queries can have several lines)

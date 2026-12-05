@@ -101,6 +101,38 @@ class HorizontalScrollTests(unittest.TestCase):
         # the cursor (column 1) is in view again
         self.assertLessEqual(self.render(), 1)
 
+    def press(self, key, schema_focused=False):
+        """Shift-Left or Shift-Right, with the Editor (or the Schema) focused"""
+        from prompt_toolkit.key_binding.key_processor import KeyPress
+        from prompt_toolkit.keys import Keys
+        schema_window = self.c.schema_window
+
+        class Layout:
+            def has_focus(self, window):
+                return schema_focused and window is schema_window
+
+        class App:
+            layout = Layout()
+
+        class KeyEvent:
+            app = App()
+            key_sequence = [KeyPress(Keys.ShiftLeft if key == 'left' else Keys.ShiftRight)]
+
+        self.c.scroll_sideways(KeyEvent())
+
+    def test_shift_arrow_keys(self):
+        """Half the window width; 20 columns before the window was drawn"""
+        self.press('right')
+        self.assertEqual(20, self.render())
+        self.press('right')
+        self.assertEqual(40, self.render())
+        self.press('left')
+        self.assertEqual(20, self.render())
+
+    def test_shift_arrow_keys_scroll_the_focused_schema(self):
+        self.press('right', schema_focused=True)
+        self.assertEqual(0, self.render())
+
     def test_horizontal_wheel_buttons_are_shift_wheel(self):
         """Terminals send a sideways swipe or tilt wheel as buttons 6 and 7 (codes 66 and 67)"""
         from prompt_toolkit.key_binding.bindings.mouse import xterm_sgr_mouse_events
@@ -225,6 +257,14 @@ class TuiTests(unittest.TestCase):
         # over the Viewer: Shift + wheel down, swipe right, swipe left, Shift + wheel up
         for code in (69, 67, 66, 68):
             os.write(tui.fd, f'\x1b[<{code};90;5M'.encode())
+            tui.read(0.1)
+        tui.type('.num')
+        self.assertEqual("jello '_.num'", tui.quit())
+
+    def test_shift_arrow_keys_do_not_change_the_query(self):
+        tui = self.start([DATA_FILE])
+        for code in (b'\x1b[1;2C', b'\x1b[1;2C', b'\x1b[1;2D'):
+            os.write(tui.fd, code)
             tui.read(0.1)
         tui.type('.num')
         self.assertEqual("jello '_.num'", tui.quit())
