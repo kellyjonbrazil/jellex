@@ -3,9 +3,12 @@
 import os
 import sys
 import argparse
+import gc
 import collections.abc
 import json
 import textwrap
+import threading
+import time
 from json.decoder import JSONDecodeError
 import jellex
 import jello
@@ -106,7 +109,11 @@ else:
         sys.exit(1)
 
 del input_text
-json_out = Json()
+
+# The loaded data never changes, so keep the garbage collector from scanning
+# it: a full scan of a large file holds up the TUI (e.g. 0.35s for 35MB)
+# while a query runs in the background.
+gc.freeze()
 schema_out = Schema()
 
 # The Viewer and Schema windows show at most this many characters, and only
@@ -240,47 +247,85 @@ def get_generator_stats(items, more):
     return to_formatted_text(HTML(f'<green><b>items:</b></green> {count}\n<green><b>type:</b></green> {kind}'))
 
 
-def get_json(query):
-    """Updates response, last_output, status_text, and the schema if it is shown"""
+def run_query(query_text, with_schema):
+    """
+    Run a query and format its output for the windows. It changes no shared
+    state (and uses its own jello Json and Schema objects), so it can run in a
+    worker thread. Returns a dict for apply_result().
+    """
+    try:
+        result = pyquery(jdata, query_text)
+
+        if isinstance(result, collections.abc.Iterator):
+            # show generator output as JSON Lines, like `jello -l`
+            items, output, more = take_generator_items(result)
+            # the schema of the items taken has the same _[0], _[1]... paths
+            # that `jello -s` prints for a generator
+            data = items
+            done = {'response': items,
+                    'is_generator': True,
+                    'output': cut_output(output)[0],
+                    'status': get_generator_stats(items, more)}
+
+        else:
+            data, trimmed = trim_for_display(result)
+            output, cut = cut_output(Json().create_json(data))
+            done = {'response': result,
+                    'is_generator': False,
+                    'output': output,
+                    'status': get_item_stats(result, output, trimmed or cut)}
+
+        done['display_data'] = data
+        done['schema'] = None
+        if with_schema:
+            try:
+                done['schema'] = cut_output(Schema().create_schema(data))[0]
+            except Exception:
+                pass
+
+        return done
+
+    except Exception as e:
+        exception_name = e.__class__.__name__.replace('<', '').replace('>', '')
+        exception_message = str(e).replace('<', '').replace('>', '')
+        return {'error': to_formatted_text(HTML(f'<red><b>{exception_name}:</b></red>\n<red>{exception_message}</red>'))}
+
+
+def apply_result(done):
+    """
+    Use the result of run_query(). After an error, only the Status window
+    changes: the last good output stays.
+    """
     global last_output
+    global last_schema_output
     global status_text
     global response
     global response_is_generator
     global display_data
     global schema_is_current
 
-    try:
-        result = pyquery(jdata, query)
+    if 'error' in done:
+        status_text = done['error']
+        return
 
-        if isinstance(result, collections.abc.Iterator):
-            # show generator output as JSON Lines, like `jello -l`
-            items, output, more = take_generator_items(result)
-            response = items
-            response_is_generator = True
-            # the schema of the items taken has the same _[0], _[1]... paths
-            # that `jello -s` prints for a generator
-            display_data = items
-            last_output = cut_output(output)[0]
-            status_text = get_generator_stats(items, more)
+    response = done['response']
+    response_is_generator = done['is_generator']
+    display_data = done['display_data']
+    last_output = done['output']
+    status_text = done['status']
 
-        else:
-            # format first: if it fails, the last good output stays
-            data, trimmed = trim_for_display(result)
-            output, cut = cut_output(json_out.create_json(data))
-            response = result
-            response_is_generator = False
-            display_data = data
-            last_output = output
-            status_text = get_item_stats(response, last_output, trimmed or cut)
-
+    if done['schema'] is not None:
+        last_schema_output = done['schema']
+        schema_is_current = True
+    else:
         schema_is_current = False
         if show_schema:
             get_schema()
 
-    except Exception as e:
-        exception_name = e.__class__.__name__.replace('<', '').replace('>', '')
-        exception_message = str(e).replace('<', '').replace('>', '')
-        status_text = to_formatted_text(HTML(f'<red><b>{exception_name}:</b></red>\n<red>{exception_message}</red>'))
+
+def get_json(query_text):
+    """Run a query now and update the output, status, and the schema if it is shown"""
+    apply_result(run_query(query_text, show_schema))
 
 
 def get_schema():
@@ -309,6 +354,9 @@ show_schema = False
 get_json(query.text)
 
 
+MAX_INDEX_COMPLETIONS = 1000
+
+
 def get_completions():
     global response
     try:
@@ -318,10 +366,8 @@ def get_completions():
                 # 1 or None (e.g. from `{1: 1}`) can't be used with dot notation
                 return [key for key in response.keys() if isinstance(key, str)]
             if isinstance(response, list):
-                item_list = []
-                for i, item in enumerate(response):
-                    item_list.append(f'[{i}]')
-                return item_list
+                # a longer list of completions is slow to match and to show
+                return [f'[{i}]' for i in range(min(len(response), MAX_INDEX_COMPLETIONS))]
     except Exception:
         # a completion problem should never crash the TUI
         pass
@@ -329,21 +375,91 @@ def get_completions():
     return []
 
 
-def update_viewer_window(event):
-    # get new JSON output and schema
-    get_json(query.text)
-
-    # re-render the viewer window
-    global viewer_window
+def refresh_windows():
     viewer_window.text = last_output
-
-    # re-render the schema window
-    global schema_window
     schema_window.text = last_schema_output
-
-    # re-render the status window
-    global status_window
     status_window.content = FormattedTextControl(status_text)
+
+
+# Queries run in a worker thread, so typing never waits for them. One query
+# runs at a time: text typed meanwhile is run next, as one query. A thread
+# can't be stopped, so a query that runs longer than this is abandoned (its
+# result is ignored) when there is newer text to run.
+ABANDON_QUERY_SECONDS = 2
+
+app = None              # the Application, once it is created
+query_runs = 0          # queries started; only the latest one's result is used
+query_started = None    # time.monotonic() of the running query, or None
+waiting_query = None    # query text still to run, or None
+retry_scheduled = False
+
+
+def update_viewer_window(event):
+    loop = app.loop if app is not None and app.is_running else None
+
+    if loop is None:
+        # before the TUI starts: run the query now
+        get_json(query.text)
+        refresh_windows()
+        return
+
+    global waiting_query
+    waiting_query = query.text
+    start_waiting_query()
+
+
+def start_waiting_query():
+    global waiting_query, query_runs, query_started, retry_scheduled
+
+    if waiting_query is None:
+        return
+
+    if query_started is not None:
+        running_for = time.monotonic() - query_started
+        if running_for < ABANDON_QUERY_SECONDS:
+            # start when the running query finishes, or when it can be abandoned
+            if not retry_scheduled:
+                retry_scheduled = True
+                app.loop.call_later(ABANDON_QUERY_SECONDS - running_for, retry_waiting_query)
+            return
+
+    query_text, waiting_query = waiting_query, None
+    query_runs += 1
+    run_id = query_runs
+    query_started = time.monotonic()
+    loop = app.loop
+    with_schema = show_schema
+
+    def work():
+        done = run_query(query_text, with_schema)
+        try:
+            loop.call_soon_threadsafe(finish_query, run_id, done)
+        except RuntimeError:
+            # the TUI has exited and its event loop is closed
+            pass
+
+    threading.Thread(target=work, daemon=True).start()
+    app.invalidate()
+
+
+def retry_waiting_query():
+    global retry_scheduled
+    retry_scheduled = False
+    start_waiting_query()
+
+
+def finish_query(run_id, done):
+    global query_started
+
+    if run_id != query_runs:
+        # an abandoned query: a newer one has started
+        return
+
+    query_started = None
+    apply_result(done)
+    refresh_windows()
+    start_waiting_query()
+    app.invalidate()
 
 
 item_completer = WordCompleter(words=get_completions)
@@ -405,7 +521,7 @@ def toggle_schema(event):
 status_dimension = Dimension(min=2, max=2, preferred=2)
 status_window = Window(content=FormattedTextControl(status_text),
                        height=status_dimension)
-status = Frame(title='Status (F1 or Ctrl-O: help)',
+status = Frame(title=lambda: 'Status (running query...)' if query_started is not None else 'Status (F1 or Ctrl-O: help)',
                body=status_window)
 
 
