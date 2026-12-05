@@ -7,6 +7,7 @@ jellex changelog
 - Fix startup crash with jello v2.1.0 (No module named 'jello.dotmap')
 - Show the jello version, Python version, and Python path in `-v` output
 - Read data from STDIN when no file is given, or start with no data (like `jello -e`) when STDIN is a terminal
+- Add a Help window with the keyboard shortcuts: press F1 or Ctrl-O
 
 20231023 v0.5.7
 - Hardcode prompt-toolkit version

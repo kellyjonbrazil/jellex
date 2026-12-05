@@ -53,6 +53,8 @@ Use `CTRL-S` to toggle the Schema window.
 
 Use `CTRL-Q` or `CTRL-C`to exit.
 
+Press `F1` or `CTRL-O` to show a Help window with all keyboard shortcuts. (On a Mac keyboard, `F1` may need the `fn` key.)
+
 > Note: Reserved key names that cannot be accessed using dot notation can be accessed via standard python dictionary notation. (e.g. `_.foo["get"]` instead of `_.foo.get`)
 
 Here is an example after running `jellex twitterdata.json` and modifying the query:

@@ -28,7 +28,7 @@ from prompt_toolkit.widgets import Frame, TextArea
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
 from prompt_toolkit.layout import ScrollablePane, Dimension, ConditionalContainer
-from prompt_toolkit.layout.containers import VSplit, HSplit, Window
+from prompt_toolkit.layout.containers import VSplit, HSplit, Window, Float, FloatContainer
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.margins import NumberedMargin
 from prompt_toolkit.layout.layout import Layout
@@ -36,7 +36,7 @@ from prompt_toolkit.completion import WordCompleter
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.bindings.focus import focus_next
 from prompt_toolkit.lexers import PygmentsLexer
-from prompt_toolkit.filters import Condition
+from prompt_toolkit.filters import Condition, has_focus
 from prompt_toolkit.input.defaults import create_input
 
 
@@ -320,8 +320,63 @@ def toggle_schema(event):
 status_dimension = Dimension(min=2, max=2, preferred=2)
 status_window = Window(content=FormattedTextControl(status_text),
                        height=status_dimension)
-status = Frame(title='Status',
+status = Frame(title='Status (F1 or Ctrl-O: help)',
                body=status_window)
+
+
+# Help Window
+HELP_TEXT = '''\
+ F1 or Ctrl-O     Show or hide this help
+ Ctrl-Q, Ctrl-C   Quit and print the jello command
+ Ctrl-S           Show or hide the Schema window
+ Ctrl-\\           Move focus: Editor, Viewer, Schema
+ Tab              Complete key names and list indexes
+ Mouse            Click a window to focus it, or scroll it
+
+ Editor
+ Enter            New line (queries can have several lines)
+ Ctrl-A, Ctrl-E   Start, end of line
+ Alt-B, Alt-F     Back, forward one word
+ Ctrl-K           Delete to the end of the line
+ Ctrl-U           Delete to the start of the line
+ Ctrl-W           Delete the word before the cursor
+ Ctrl-Y           Paste what was last deleted
+ Ctrl-_           Undo
+
+ Viewer and Schema
+ Arrow keys       Move and scroll
+ PgUp, PgDn       Scroll a page
+
+ Esc, q, F1 or Ctrl-O closes this help'''
+
+help_window = Window(content=FormattedTextControl(HELP_TEXT, focusable=True),
+                     width=Dimension(preferred=max(len(line) for line in HELP_TEXT.splitlines()) + 1),
+                     height=Dimension(preferred=len(HELP_TEXT.splitlines())))
+help_frame = Frame(title='Help', body=help_window)
+
+show_help = False
+focus_before_help = None
+
+
+@kb.add('f1')
+@kb.add('c-o')
+def toggle_help(event):
+    global show_help, focus_before_help
+    if show_help:
+        close_help(event)
+    else:
+        show_help = True
+        focus_before_help = event.app.layout.current_window
+        event.app.layout.focus(help_window)
+
+
+@kb.add('escape', filter=has_focus(help_window))
+@kb.add('q', filter=has_focus(help_window))
+def close_help(event):
+    global show_help
+    show_help = False
+    if focus_before_help is not None:
+        event.app.layout.focus(focus_before_help)
 
 
 # Main Screen
@@ -337,7 +392,13 @@ root_container = HSplit(
     ]
 )
 
-layout = Layout(root_container)
+# the help window opens on top of the other windows
+main_container = FloatContainer(
+    content=root_container,
+    floats=[Float(content=ConditionalContainer(help_frame, filter=Condition(lambda: show_help)))]
+)
+
+layout = Layout(main_container, focused_element=editor_window)
 
 # Set the starting query with the cursor at the end. (insert_text() would
 # start the completer, which needs a running event loop on Python 3.14+.)
