@@ -63,9 +63,13 @@ class HorizontalScrollTests(unittest.TestCase):
 
     def render(self):
         """Set the scroll as a redraw does, and return the horizontal scroll"""
-        content = self.window.content.create_content(self.WIDTH, 10)
-        self.window._scroll(content, self.WIDTH, 10)
-        return self.window.horizontal_scroll
+        async def draw():
+            # in a running event loop, as in the TUI (newer prompt-toolkit needs one)
+            content = self.window.content.create_content(self.WIDTH, 10)
+            self.window._scroll(content, self.WIDTH, 10)
+            return self.window.horizontal_scroll
+
+        return self.loop.run_until_complete(draw())
 
     def wheel(self, down=True, shift=True, times=1):
         from prompt_toolkit.data_structures import Point
