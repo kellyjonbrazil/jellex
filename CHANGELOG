@@ -18,6 +18,7 @@ jellex changelog
 - Tab after a dot with nothing after it (e.g. `_.` or `_.a[0].`) offers all the keys, and Tab after a partial index (e.g. `_.a[1`) offers the matching indexes
 - Scroll the Editor, Viewer, and Schema windows left and right with Shift + mouse wheel, a horizontal wheel, or a sideways trackpad swipe
 - Scroll the Viewer (or the Schema, when it has focus) left and right by half its width with Shift-Left and Shift-Right, also while typing in the Editor
+- Allow newer prompt-toolkit versions (was pinned to 3.0.36), e.g. so jellex installs alongside IPython (#9)
 
 20231023 v0.5.7
 - Hardcode prompt-toolkit version

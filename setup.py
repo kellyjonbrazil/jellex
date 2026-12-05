@@ -11,7 +11,7 @@ setuptools.setup(
     description='TUI Jello Explorer - filter JSON and JSON Lines data with Python syntax.',
     install_requires=[
         'jello>=1.4.4',
-        'prompt-toolkit==3.0.36',
+        'prompt-toolkit>=3.0.36',
         'Pygments>=2.4.2'
     ],
     license='MIT',
