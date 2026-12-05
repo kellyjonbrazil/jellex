@@ -4,6 +4,8 @@ jellex changelog
 - Show generator results (e.g. queries that use `yield`, new in jello v2.0.0) as JSON Lines. Items are produced only until the Viewer is full, so endless generators work
 - Suggest `jello -l` for generator queries on exit
 - Fix startup crash on Python 3.14
+- Fix startup crash with jello v2.1.0 (No module named 'jello.dotmap')
+- Show the jello version, Python version, and Python path in `-v` output
 
 20231023 v0.5.7
 - Hardcode prompt-toolkit version

@@ -4,10 +4,18 @@ import sys
 import argparse
 import collections.abc
 import json
+import textwrap
 from json.decoder import JSONDecodeError
 import jellex
+import jello
 from jello.lib import opts, load_json, pyquery, Json, Schema
-from jello.dotmap import DotMap
+
+try:
+    from jello.dotmap import DotMap
+except ImportError:
+    # jello 2.1.0+ replaced DotMap with a dict subclass, which needs no conversion
+    class DotMap:
+        pass
 
 from pygments.lexers import JsonLexer
 from pygments.lexers.python import PythonLexer
@@ -30,10 +38,29 @@ from prompt_toolkit.lexers import PygmentsLexer
 from prompt_toolkit.filters import Condition
 
 
+class VersionAction(argparse.Action):
+    """Print version information like `jello -v`. argparse's own 'version' action would rewrap the lines."""
+    def __init__(self, option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS, help=None):
+        super().__init__(option_strings, dest=dest, default=default, nargs=0, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        py_ver = '.'.join(str(n) for n in sys.version_info[:3])
+        print(textwrap.dedent(f'''\
+            jellex:  Version: {jellex.__version__}
+                     jello Version: {getattr(jello, '__version__', 'unknown')}
+                     Python Version: {py_ver}
+                     Python Path: {sys.executable}
+                     Author: {jellex.AUTHOR}
+                     Website: {jellex.WEBSITE}
+                     Copyright: {jellex.COPYRIGHT}
+                     License: {jellex.LICENSE}
+        '''))
+        parser.exit()
+
+
 parser = argparse.ArgumentParser(prog='jellex',
                                  description='Interactive JSON Explorer using Python syntax.')
-parser.add_argument('-v', '--version', action='version',
-                    version='%(prog)s {version}'.format(version=jellex.__version__),
+parser.add_argument('-v', '--version', action=VersionAction,
                     help='version information')
 parser.add_argument('filename',
                     help='JSON or JSON Lines file to open')
