@@ -238,14 +238,20 @@ get_json(query.text)
 
 def get_completions():
     global response
-    if response:
-        if isinstance(response, (dict, DotMap)):
-            return list(response.keys())
-        if isinstance(response, list):
-            item_list = []
-            for i, item in enumerate(response):
-                item_list.append(f'[{i}]')
-            return item_list
+    try:
+        if response:
+            if isinstance(response, (dict, DotMap)):
+                # only string keys: the completer needs strings, and keys like
+                # 1 or None (e.g. from `{1: 1}`) can't be used with dot notation
+                return [key for key in response.keys() if isinstance(key, str)]
+            if isinstance(response, list):
+                item_list = []
+                for i, item in enumerate(response):
+                    item_list.append(f'[{i}]')
+                return item_list
+    except Exception:
+        # a completion problem should never crash the TUI
+        pass
 
     return []
 
