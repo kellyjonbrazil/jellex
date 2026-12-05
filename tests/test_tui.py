@@ -130,6 +130,23 @@ class TuiTests(unittest.TestCase):
         tui.key('tab')
         self.assertEqual("jello '_.flag'", tui.quit())
 
+    def test_tab_after_a_dot(self):
+        tui = self.start([DATA_FILE])
+        tui.type('.num')
+        for _ in range(3):
+            tui.key('backspace')
+        tui.key('tab')
+        tui.key('tab')
+        self.assertEqual("jello '_.flag'", tui.quit())
+
+    def test_tab_after_a_partial_index(self):
+        tui = self.start([DATA_FILE])
+        tui.type('.foo[1')
+        tui.key('tab')
+        tui.type('.n')
+        tui.key('tab')
+        self.assertEqual("jello '_.foo[1].name'", tui.quit())
+
     def test_help_window(self):
         for open_key, close_key in (('f1', 'q'), ('c-o', 'escape'), ('f1', 'f1'), ('c-o', 'c-o')):
             with self.subTest(open_key=open_key, close_key=close_key):

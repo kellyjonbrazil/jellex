@@ -41,7 +41,7 @@ from prompt_toolkit.layout.containers import VSplit, HSplit, Window, Float, Floa
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.margins import NumberedMargin
 from prompt_toolkit.layout.layout import Layout
-from prompt_toolkit.completion import WordCompleter
+from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.bindings.focus import focus_next
 from prompt_toolkit.lexers import PygmentsLexer
@@ -394,15 +394,13 @@ def resolve_path(path):
     return 'found', value
 
 
-def completion_source():
+def completion_source(text, typed):
     """
-    The value whose keys or indexes complete the query at the cursor: for
+    The value whose keys or indexes complete the query text: for
     `_.a[0].na`, the value of _.a[0] in the input data. (Not the last
     result: after `_.name` and then `_.n`, that is the name string.) For
     other queries, e.g. `x.n` in a comprehension, the last result.
     """
-    text = query.document.text_before_cursor
-    typed = _TYPED_PART.search(text)
     if typed:
         path = _TRAILING_PATH.search(text[:typed.start()])
         if path:
@@ -413,22 +411,52 @@ def completion_source():
     return response
 
 
-def get_completions():
+def keys_of(value):
+    # only string keys: the completer needs strings, and keys like 1 or None
+    # (e.g. from `{1: 1}`) can't be used with dot notation
+    if isinstance(value, (dict, DotMap)):
+        return [key for key in value.keys() if isinstance(key, str)]
+    return []
+
+
+def indexes_of(value):
+    # a longer list of completions is slow to match and to show
+    if isinstance(value, list):
+        return [f'[{i}]' for i in range(min(len(value), MAX_INDEX_COMPLETIONS))]
+    return []
+
+
+def completion_words(text):
+    """
+    The completions for the query text before the cursor, and the part of
+    the text they replace. After a dot, the keys of the value before it,
+    also for a dot with nothing after it yet (`_.`). After `[`, the indexes.
+    """
     try:
-        value = completion_source()
-        if value:
-            if isinstance(value, (dict, DotMap)):
-                # only string keys: the completer needs strings, and keys like
-                # 1 or None (e.g. from `{1: 1}`) can't be used with dot notation
-                return [key for key in value.keys() if isinstance(key, str)]
-            if isinstance(value, list):
-                # a longer list of completions is slow to match and to show
-                return [f'[{i}]' for i in range(min(len(value), MAX_INDEX_COMPLETIONS))]
+        typed = _TYPED_PART.search(text)
+        value = completion_source(text, typed)
+        if typed and typed.group().startswith('.'):
+            return keys_of(value), typed.group()[1:]
+        if typed:
+            return indexes_of(value), typed.group()
+        word = re.search(r'\w*$', text).group()
+        return keys_of(value) or indexes_of(value), word
     except Exception:
         # a completion problem should never crash the TUI
-        pass
+        return [], ''
 
-    return []
+
+def get_completions():
+    """The completions for the query at the cursor"""
+    return completion_words(query.document.text_before_cursor)[0]
+
+
+class QueryCompleter(Completer):
+    def get_completions(self, document, complete_event):
+        words, typed = completion_words(document.text_before_cursor)
+        for word in words:
+            if word.startswith(typed):
+                yield Completion(word, start_position=-len(typed))
 
 
 def refresh_windows():
@@ -518,7 +546,7 @@ def finish_query(run_id, done):
     app.invalidate()
 
 
-item_completer = WordCompleter(words=get_completions)
+item_completer = QueryCompleter()
 query = Buffer(on_text_changed=update_viewer_window,
                completer=item_completer,
                complete_while_typing=True)

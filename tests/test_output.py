@@ -334,11 +334,35 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(['b'], self.c.get_completions())
 
     def test_completer_with_non_string_keys(self):
+        self.type_query('[{1: "a", "bee": 2}][0]')
+        self.assertEqual(['bee'], self.complete('[{1: "a", "bee": 2}][0].b'))
+
+    def test_dot_with_nothing_after_it(self):
+        self.assertEqual(['foo', 'flag', 'num'], self.complete('_.'))
+        self.assertEqual(['name', 'n'], self.complete('_.foo[1].'))
+        self.assertEqual(['foo', 'flag', 'num'], self.complete('len(_.'))
+
+    def test_no_indexes_after_a_dot(self):
+        self.assertEqual([], self.complete('_.foo.'))
+
+    def test_partial_index(self):
+        self.assertEqual(['[1]'], self.complete('_.foo[1'))
+        self.type_query('list(range(30))')
+        self.assertEqual(['[2]', '[20]', '[21]', '[22]', '[23]', '[24]', '[25]', '[26]', '[27]', '[28]', '[29]'],
+                         self.complete('list(range(30))[2'))
+
+    def test_no_indexes_for_a_dict(self):
+        self.assertEqual([], self.complete('_['))
+
+    def test_completion_replaces_only_what_was_typed(self):
         from prompt_toolkit.completion import CompleteEvent
         from prompt_toolkit.document import Document
-        self.type_query('{1: "a", "bee": 2}')
-        found = [x.text for x in self.c.item_completer.get_completions(Document('_.b'), CompleteEvent())]
-        self.assertEqual(['bee'], found)
+        found = {x.text: x.start_position for x in
+                 self.c.item_completer.get_completions(Document('_.fo'), CompleteEvent())}
+        self.assertEqual({'foo': -2}, found)
+        found = {x.text: x.start_position for x in
+                 self.c.item_completer.get_completions(Document('_.'), CompleteEvent())}
+        self.assertEqual({'foo': 0, 'flag': 0, 'num': 0}, found)
 
     def test_scalar_has_no_completions(self):
         self.type_query('5')
