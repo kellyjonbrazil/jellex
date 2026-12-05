@@ -358,7 +358,10 @@ HELP_TEXT = '''\
 help_window = Window(content=FormattedTextControl(HELP_TEXT, focusable=True),
                      width=Dimension(preferred=max(len(line) for line in HELP_TEXT.splitlines()) + 1),
                      height=Dimension(preferred=len(HELP_TEXT.splitlines())))
-help_frame = Frame(title='Help', body=help_window)
+# in the title, so the help still fits in an 80x24 terminal
+help_title = (f"Help: jellex {jellex.__version__}, jello {getattr(jello, '__version__', 'unknown')}, "
+              f"py {'.'.join(str(n) for n in sys.version_info[:3])}")
+help_frame = Frame(title=help_title, body=help_window)
 
 show_help = False
 focus_before_help = None
