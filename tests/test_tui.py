@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import sys
 import unittest
 
@@ -36,6 +37,78 @@ class WindowTests(unittest.TestCase):
         py_ver = '.'.join(str(n) for n in sys.version_info[:3])
         self.assertEqual(f'Help: jellex {jellex.__version__}, jello {jello.__version__}, py {py_ver}',
                          self.c.help_title)
+
+
+class HorizontalScrollTests(unittest.TestCase):
+    """Shift + mouse wheel, a horizontal wheel, or a sideways swipe scroll left and right"""
+
+    WIDTH = 40
+
+    def setUp(self):
+        import asyncio
+        self.c = cli()
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        self.text = '\n'.join(''.join(f'{i:03d}|' for i in range(30)) for _ in range(20))
+        self.c.viewer_window.text = self.text
+        self.window = self.c.viewer_window.window
+        self.render()
+
+    def tearDown(self):
+        import asyncio
+        self.c.viewer_window.text = self.c.last_output
+        self.render()
+        asyncio.set_event_loop(None)
+        self.loop.close()
+
+    def render(self):
+        """Set the scroll as a redraw does, and return the horizontal scroll"""
+        content = self.window.content.create_content(self.WIDTH, 10)
+        self.window._scroll(content, self.WIDTH, 10)
+        return self.window.horizontal_scroll
+
+    def wheel(self, down=True, shift=True, times=1):
+        from prompt_toolkit.data_structures import Point
+        from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType, MouseModifier
+        kind = MouseEventType.SCROLL_DOWN if down else MouseEventType.SCROLL_UP
+        modifiers = frozenset({MouseModifier.SHIFT}) if shift else frozenset()
+        for _ in range(times):
+            self.window._mouse_handler(MouseEvent(Point(0, 0), kind, MouseButton.NONE, modifiers))
+
+    def test_scroll_right_and_left(self):
+        step = self.c.HORIZONTAL_SCROLL_COLUMNS
+        self.assertEqual(0, self.render())
+        self.wheel(times=2)
+        self.assertEqual(2 * step, self.render())
+        self.wheel(down=False)
+        self.assertEqual(step, self.render())
+
+    def test_stays_in_the_text(self):
+        self.wheel(down=False, times=5)
+        self.assertEqual(0, self.render())
+        self.wheel(times=100)
+        self.assertEqual(len(self.text.splitlines()[0]) - self.WIDTH + 1, self.render())
+
+    def test_kept_while_scrolling_vertically(self):
+        self.wheel(times=2)
+        self.wheel(shift=False, times=3)
+        self.assertEqual(2 * self.c.HORIZONTAL_SCROLL_COLUMNS, self.render())
+
+    def test_moving_the_cursor_shows_the_cursor_again(self):
+        self.wheel(times=5)
+        self.render()
+        self.c.viewer_window.buffer.cursor_position = 1
+        # the cursor (column 1) is in view again
+        self.assertLessEqual(self.render(), 1)
+
+    def test_horizontal_wheel_buttons_are_shift_wheel(self):
+        """Terminals send a sideways swipe or tilt wheel as buttons 6 and 7 (codes 66 and 67)"""
+        from prompt_toolkit.key_binding.bindings.mouse import xterm_sgr_mouse_events
+        from prompt_toolkit.mouse_events import MouseEventType, MouseModifier
+        left = xterm_sgr_mouse_events[(66, 'M')]
+        right = xterm_sgr_mouse_events[(67, 'M')]
+        self.assertEqual((MouseEventType.SCROLL_UP, frozenset({MouseModifier.SHIFT})), left[1:])
+        self.assertEqual((MouseEventType.SCROLL_DOWN, frozenset({MouseModifier.SHIFT})), right[1:])
 
 
 @unittest.skipUnless(HAS_PTY, 'needs a pseudo-terminal')
@@ -146,6 +219,15 @@ class TuiTests(unittest.TestCase):
         tui.type('.n')
         tui.key('tab')
         self.assertEqual("jello '_.foo[1].name'", tui.quit())
+
+    def test_horizontal_scrolling_with_the_mouse(self):
+        tui = self.start([DATA_FILE])
+        # over the Viewer: Shift + wheel down, swipe right, swipe left, Shift + wheel up
+        for code in (69, 67, 66, 68):
+            os.write(tui.fd, f'\x1b[<{code};90;5M'.encode())
+            tui.read(0.1)
+        tui.type('.num')
+        self.assertEqual("jello '_.num'", tui.quit())
 
     def test_help_window(self):
         for open_key, close_key in (('f1', 'q'), ('c-o', 'escape'), ('f1', 'f1'), ('c-o', 'c-o')):

@@ -46,6 +46,9 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.bindings.focus import focus_next
 from prompt_toolkit.lexers import PygmentsLexer
 from prompt_toolkit.filters import Condition, has_focus
+from prompt_toolkit.key_binding.bindings import mouse as mouse_bindings
+from prompt_toolkit.mouse_events import MouseButton, MouseEventType, MouseModifier
+from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.input.defaults import create_input
 
 
@@ -615,6 +618,67 @@ def toggle_schema(event):
         schema_window.text = last_schema_output
 
 
+# Horizontal scrolling with the mouse
+HORIZONTAL_SCROLL_COLUMNS = 4
+
+# Terminals send a sideways trackpad swipe or tilt wheel as mouse buttons 6
+# and 7, which prompt-toolkit 3.0.36 does not know. Read them as Shift +
+# wheel, which scrolls sideways.
+_sgr_events = getattr(mouse_bindings, 'xterm_sgr_mouse_events', None)
+if isinstance(_sgr_events, dict):
+    _sgr_events.setdefault((66, 'M'), (MouseButton.NONE, MouseEventType.SCROLL_UP, frozenset({MouseModifier.SHIFT})))
+    _sgr_events.setdefault((67, 'M'), (MouseButton.NONE, MouseEventType.SCROLL_DOWN, frozenset({MouseModifier.SHIFT})))
+
+
+def enable_horizontal_scrolling(window, buffer):
+    """
+    Scroll the window left and right with Shift + mouse wheel, a horizontal
+    wheel, or a sideways trackpad swipe.
+
+    prompt-toolkit sets the horizontal scroll on every redraw to show the
+    cursor, so the scroll set with the mouse is applied after that. It is
+    kept while the cursor stays where it was (vertical scrolling may move
+    it), and dropped when the cursor is moved by typing, keys, or a click.
+    """
+    state = {'offset': None, 'cursor': None}
+    default_mouse_handler = window._mouse_handler
+    default_scroll = window._scroll_without_linewrapping
+
+    def mouse_handler(mouse_event):
+        scrolling = mouse_event.event_type in (MouseEventType.SCROLL_UP, MouseEventType.SCROLL_DOWN)
+        if scrolling and MouseModifier.SHIFT in getattr(mouse_event, 'modifiers', ()):
+            step = -HORIZONTAL_SCROLL_COLUMNS if mouse_event.event_type == MouseEventType.SCROLL_UP \
+                else HORIZONTAL_SCROLL_COLUMNS
+            start = window.horizontal_scroll if state['offset'] is None else state['offset']
+            state['offset'] = max(0, start + step)
+            state['cursor'] = buffer.cursor_position
+            return None
+
+        result = default_mouse_handler(mouse_event)
+        if scrolling:
+            state['cursor'] = buffer.cursor_position
+        return result
+
+    def scroll_without_linewrapping(ui_content, width, height):
+        default_scroll(ui_content, width, height)
+        if state['offset'] is None:
+            return
+        if buffer.cursor_position != state['cursor']:
+            state['offset'] = None
+            return
+        widest = max((get_cwidth(line) for line in buffer.document.lines), default=0)
+        state['offset'] = min(state['offset'], max(0, widest - width + 1))
+        window.horizontal_scroll = state['offset']
+
+    window._mouse_handler = mouse_handler
+    window._scroll_without_linewrapping = scroll_without_linewrapping
+
+
+enable_horizontal_scrolling(editor_window, query)
+enable_horizontal_scrolling(viewer_window.window, viewer_window.buffer)
+enable_horizontal_scrolling(schema_window.window, schema_window.buffer)
+
+
 # Status Window
 status_dimension = Dimension(min=2, max=2, preferred=2)
 status_window = Window(content=FormattedTextControl(status_text),
@@ -630,14 +694,14 @@ HELP_TEXT = '''\
  Ctrl-S           Show or hide the Schema window
  Ctrl-\\           Move focus: Editor, Viewer, Schema
  Tab              Complete key names and list indexes
- Mouse            Click a window to focus it, or scroll it
+ Mouse            Click to focus a window; wheel scrolls it
+ Shift + wheel    Scroll left and right (or swipe sideways)
 
  Editor
  Enter            New line (queries can have several lines)
  Ctrl-A, Ctrl-E   Start, end of line
  Alt-B, Alt-F     Back, forward one word
- Ctrl-K           Delete to the end of the line
- Ctrl-U           Delete to the start of the line
+ Ctrl-K, Ctrl-U   Delete to the end, start of the line
  Ctrl-W           Delete the word before the cursor
  Ctrl-Y           Paste what was last deleted or copied
  Ctrl-_           Undo

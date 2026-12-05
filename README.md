@@ -49,6 +49,8 @@ Tab completions are available for current context list indicies and key names.
 
 Use `CTRL-\` to toggle the focus between the Editor, Viewer, and Schema windows.
 
+Scroll the Editor, Viewer, and Schema windows left and right with `SHIFT` and the mouse wheel, or by swiping sideways on a trackpad. (This depends on what the terminal sends: most send these as horizontal scrolling.)
+
 The Viewer and Schema windows are read-only. You can scroll them, and select text with `CTRL-SPACE` (or by dragging the mouse) and copy it with `ALT-W`, then paste it in the Editor with `CTRL-Y`.
 
 Use `CTRL-S` to toggle the Schema window.

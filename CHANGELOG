@@ -16,6 +16,7 @@ jellex changelog
 - Offer index completions for the first 1,000 items of a list only. Matching all the indexes of a 200,000 item list took 0.75s per keystroke
 - Fix tab completion that offered nothing, depending on what was typed before: completions are now the keys of the value before the dot (e.g. `_.a[0]` for `_.a[0].na`), not of the last query result that worked. Tab now always fills in the next completion (the first Tab filled in only what all completions share)
 - Tab after a dot with nothing after it (e.g. `_.` or `_.a[0].`) offers all the keys, and Tab after a partial index (e.g. `_.a[1`) offers the matching indexes
+- Scroll the Editor, Viewer, and Schema windows left and right with Shift + mouse wheel, a horizontal wheel, or a sideways trackpad swipe
 
 20231023 v0.5.7
 - Hardcode prompt-toolkit version
