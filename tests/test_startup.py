@@ -16,9 +16,11 @@ class VersionTests(unittest.TestCase):
 
     def test_version_info(self):
         for option in ('-v', '--version'):
+            # text mode: decoded as the child encoded it (on Windows, a pipe gets
+            # the ANSI code page, not UTF-8), with \r\n line ends as \n
             proc = subprocess.run([sys.executable, '-m', 'jellex.cli', option],
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-            out = proc.stdout.decode()
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
+            out = proc.stdout
             py_ver = '.'.join(str(n) for n in sys.version_info[:3])
             self.assertEqual(0, proc.returncode)
             self.assertIn(f'jellex:  Version: {jellex.__version__}\n', out)
@@ -29,9 +31,9 @@ class VersionTests(unittest.TestCase):
 
     def test_help_shows_optional_filename(self):
         proc = subprocess.run([sys.executable, '-m', 'jellex.cli', '-h'],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60)
         self.assertEqual(0, proc.returncode)
-        self.assertIn('[filename]', proc.stdout.decode())
+        self.assertIn('[filename]', proc.stdout)
 
 
 @unittest.skipUnless(HAS_PTY, 'needs a pseudo-terminal')
