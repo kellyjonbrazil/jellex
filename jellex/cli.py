@@ -3,9 +3,11 @@
 import os
 import sys
 import argparse
+import ast
 import gc
 import collections.abc
 import json
+import re
 import textwrap
 import threading
 import time
@@ -357,17 +359,71 @@ get_json(query.text)
 MAX_INDEX_COMPLETIONS = 1000
 
 
+# the part of a query being completed: `.name`, `.`, or `[...`
+_TYPED_PART = re.compile(r'(\.[A-Za-z_]\w*|\.|\[[^\[\]]*)$')
+# a simple path into the input data, like _.a[0]["b c"], at the end of the text
+_TRAILING_PATH = re.compile(r'(?<![\w.\])])_(?:\s*\.\s*[A-Za-z_]\w*|\s*\[[^\[\]]*\])*$')
+_PATH_PART = re.compile(r'''\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*(-?\d+|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s*\])''')
+
+
+def resolve_path(path):
+    """
+    Find the value of a simple path like _.a[0]["b c"] in the input data,
+    without running a query. Returns ('found', value), ('missing', None) if
+    the path is not in the data, or ('complex', None) if the path has other
+    parts, like _[i] or _[1:3].
+    """
+    value = jdata
+    pos = 1
+    while pos < len(path):
+        part = _PATH_PART.match(path, pos)
+        if not part:
+            return 'complex', None
+        name, index = part.groups()
+        try:
+            if name is not None:
+                if not isinstance(value, dict):
+                    return 'missing', None
+                value = value[name]
+            else:
+                value = value[ast.literal_eval(index)]
+        except (KeyError, IndexError, TypeError):
+            return 'missing', None
+        pos = part.end()
+
+    return 'found', value
+
+
+def completion_source():
+    """
+    The value whose keys or indexes complete the query at the cursor: for
+    `_.a[0].na`, the value of _.a[0] in the input data. (Not the last
+    result: after `_.name` and then `_.n`, that is the name string.) For
+    other queries, e.g. `x.n` in a comprehension, the last result.
+    """
+    text = query.document.text_before_cursor
+    typed = _TYPED_PART.search(text)
+    if typed:
+        path = _TRAILING_PATH.search(text[:typed.start()])
+        if path:
+            status, value = resolve_path(path.group())
+            if status != 'complex':
+                return value
+
+    return response
+
+
 def get_completions():
-    global response
     try:
-        if response:
-            if isinstance(response, (dict, DotMap)):
+        value = completion_source()
+        if value:
+            if isinstance(value, (dict, DotMap)):
                 # only string keys: the completer needs strings, and keys like
                 # 1 or None (e.g. from `{1: 1}`) can't be used with dot notation
-                return [key for key in response.keys() if isinstance(key, str)]
-            if isinstance(response, list):
+                return [key for key in value.keys() if isinstance(key, str)]
+            if isinstance(value, list):
                 # a longer list of completions is slow to match and to show
-                return [f'[{i}]' for i in range(min(len(response), MAX_INDEX_COMPLETIONS))]
+                return [f'[{i}]' for i in range(min(len(value), MAX_INDEX_COMPLETIONS))]
     except Exception:
         # a completion problem should never crash the TUI
         pass
@@ -469,6 +525,20 @@ query = Buffer(on_text_changed=update_viewer_window,
 
 kb = KeyBindings()
 kb.add('c-\\')(focus_next)
+
+
+@kb.add('tab', filter=has_focus(query))
+def complete_query(event):
+    """
+    Fill in the next completion. (prompt-toolkit's Tab first fills in only
+    what all the completions share, which jellex shows as no change, since
+    it has no completion menu.)
+    """
+    buffer = event.current_buffer
+    if buffer.complete_state:
+        buffer.complete_next()
+    else:
+        buffer.start_completion(select_first=True)
 
 # Editor Window
 editor_window = Window(content=BufferControl(buffer=query,

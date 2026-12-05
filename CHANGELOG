@@ -14,6 +14,7 @@ jellex changelog
 - Make the Viewer and Schema windows read-only. Text can still be selected and copied (Ctrl-Space or mouse drag, then Alt-W) and pasted in the Editor (Ctrl-Y)
 - Run queries in the background, so typing never waits for a query. The Status title shows when a query is running. A query that runs longer than 2 seconds is abandoned when the query text changes, so a query that never ends no longer freezes jellex
 - Offer index completions for the first 1,000 items of a list only. Matching all the indexes of a 200,000 item list took 0.75s per keystroke
+- Fix tab completion that offered nothing, depending on what was typed before: completions are now the keys of the value before the dot (e.g. `_.a[0]` for `_.a[0].na`), not of the last query result that worked. Tab now always fills in the next completion (the first Tab filled in only what all completions share)
 
 20231023 v0.5.7
 - Hardcode prompt-toolkit version

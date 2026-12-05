@@ -110,6 +110,26 @@ class TuiTests(unittest.TestCase):
         tui.read(1)
         self.assertEqual("jello 'x = {1:1}'", tui.quit())
 
+    def test_tab_completion_after_a_key_was_typed(self):
+        """
+        After `_.flag`, `_.f` and Tab completed nothing: the completions
+        were from the last result (true), and the first Tab only filled in
+        what `foo` and `flag` share
+        """
+        tui = self.start([DATA_FILE])
+        tui.type('.flag')
+        for _ in range(3):
+            tui.key('backspace')
+        tui.key('tab')
+        self.assertEqual("jello '_.foo'", tui.quit())
+
+    def test_tab_cycles_through_completions(self):
+        tui = self.start([DATA_FILE])
+        tui.type('.f')
+        tui.key('tab')
+        tui.key('tab')
+        self.assertEqual("jello '_.flag'", tui.quit())
+
     def test_help_window(self):
         for open_key, close_key in (('f1', 'q'), ('c-o', 'escape'), ('f1', 'f1'), ('c-o', 'c-o')):
             with self.subTest(open_key=open_key, close_key=close_key):

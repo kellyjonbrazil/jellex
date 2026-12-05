@@ -174,11 +174,12 @@ class LargeDataTests(unittest.TestCase):
         self.assertGreater(gc.get_freeze_count(), 0)
 
     def test_index_completions_are_limited(self):
-        self.c.get_json('list(range(5000))')
+        from prompt_toolkit.document import Document
+        self.c.query.document = Document('list(range(5000))')
         completions = self.c.get_completions()
         self.assertEqual(self.c.MAX_INDEX_COMPLETIONS, len(completions))
         self.assertEqual('[999]', completions[-1])
-        self.c.get_json('_')
+        self.c.query.document = Document('_')
 
 
 @unittest.skipUnless(HAS_PTY, 'needs a pseudo-terminal')
