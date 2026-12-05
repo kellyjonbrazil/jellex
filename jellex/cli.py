@@ -1,11 +1,26 @@
 """jellex - query JSON at the command line with python syntax"""
 
+import os
 import sys
 import argparse
+import collections.abc
+import json
+import textwrap
 from json.decoder import JSONDecodeError
 import jellex
+import jello
 from jello.lib import opts, load_json, pyquery, Json, Schema
-from jello.dotmap import DotMap
+
+try:
+    from jello.dotmap import DotMap
+except ImportError:
+    # jello 2.1.0+ replaced DotMap with a dict subclass, which needs no conversion
+    class DotMap:
+        pass
+
+# The DotMap library of jello < 2.1.0 (not the jello 2.1.0 shim). jello 1.x
+# prints a DotMap inside a new dict or list as {} (jello #75).
+LEGACY_DOTMAP = DotMap if DotMap.__module__ == 'jello.dotmap' else None
 
 from pygments.lexers import JsonLexer
 from pygments.lexers.python import PythonLexer
@@ -15,8 +30,9 @@ from prompt_toolkit import Application
 from prompt_toolkit.formatted_text import to_formatted_text, HTML
 from prompt_toolkit.widgets import Frame, TextArea
 from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.document import Document
 from prompt_toolkit.layout import ScrollablePane, Dimension, ConditionalContainer
-from prompt_toolkit.layout.containers import VSplit, HSplit, Window
+from prompt_toolkit.layout.containers import VSplit, HSplit, Window, Float, FloatContainer
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.margins import NumberedMargin
 from prompt_toolkit.layout.layout import Layout
@@ -24,42 +40,143 @@ from prompt_toolkit.completion import WordCompleter
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.bindings.focus import focus_next
 from prompt_toolkit.lexers import PygmentsLexer
-from prompt_toolkit.filters import Condition
+from prompt_toolkit.filters import Condition, has_focus
+from prompt_toolkit.input.defaults import create_input
+
+
+class VersionAction(argparse.Action):
+    """Print version information like `jello -v`. argparse's own 'version' action would rewrap the lines."""
+    def __init__(self, option_strings, dest=argparse.SUPPRESS, default=argparse.SUPPRESS, help=None):
+        super().__init__(option_strings, dest=dest, default=default, nargs=0, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        py_ver = '.'.join(str(n) for n in sys.version_info[:3])
+        print(textwrap.dedent(f'''\
+            jellex:  Version: {jellex.__version__}
+                     jello Version: {getattr(jello, '__version__', 'unknown')}
+                     Python Version: {py_ver}
+                     Python Path: {sys.executable}
+                     Author: {jellex.AUTHOR}
+                     Website: {jellex.WEBSITE}
+                     Copyright: {jellex.COPYRIGHT}
+                     License: {jellex.LICENSE}
+        '''))
+        parser.exit()
 
 
 parser = argparse.ArgumentParser(prog='jellex',
                                  description='Interactive JSON Explorer using Python syntax.')
-parser.add_argument('-v', '--version', action='version',
-                    version='%(prog)s {version}'.format(version=jellex.__version__),
+parser.add_argument('-v', '--version', action=VersionAction,
                     help='version information')
-parser.add_argument('filename',
-                    help='JSON or JSON Lines file to open')
+parser.add_argument('filename', nargs='?',
+                    help='JSON or JSON Lines file to open. Without it, jellex reads STDIN, '
+                         'or starts with no data when STDIN is a terminal')
 args = parser.parse_args()
 
 opts.nulls = True
 
+# read the data from STDIN only when there is no file and STDIN is not a terminal
+data_from_stdin = not args.filename and sys.stdin is not None and not sys.stdin.isatty()
+
 try:
-    with open(args.filename) as file:
-        file_text = file.read()
+    if args.filename:
+        with open(args.filename) as file:
+            input_text = file.read()
+    elif data_from_stdin:
+        input_text = sys.stdin.read()
+    else:
+        input_text = ''
 
 except Exception as e:
-    print(f'jellex: There was a problem opening that file:\n        {e}', file=sys.stderr)
+    source = 'that file' if args.filename else 'STDIN'
+    print(f'jellex: There was a problem reading {source}:\n        {e}', file=sys.stderr)
     sys.exit(1)
 
-try:
-    jdata = load_json(file_text)
-except JSONDecodeError:
-    print('jellex: That was not a JSON or JSON Lines file.', file=sys.stderr)
-    sys.exit(1)
+# with no data, `_` is an empty dict, like `jello -e`
+empty_data = not input_text.strip()
 
-del file_text
+if empty_data:
+    jdata = {}
+else:
+    try:
+        jdata = load_json(input_text)
+    except JSONDecodeError:
+        source = 'That was not a JSON or JSON Lines file' if args.filename else 'STDIN was not JSON or JSON Lines'
+        print(f'jellex: {source}.', file=sys.stderr)
+        sys.exit(1)
+
+del input_text
 json_out = Json()
 schema_out = Schema()
 
+# The Viewer and Schema windows show at most this many characters, and only
+# the data needed for them is formatted, so queries on large data stay fast.
+MAX_OUTPUT_CHARS = 10000
 
-def get_item_stats(item):
+
+def trim_for_display(data, budget=MAX_OUTPUT_CHARS):
+    """
+    Return a copy of data with its lists and dicts cut short after about
+    `budget` characters of output, and whether anything was cut.
+
+    The JSON and schema output of the copy start with the same `budget`
+    characters as the output of the whole data: each value counts no more
+    characters than it prints, and nothing is cut until the count reaches
+    `budget`. So the copy can be formatted instead of the data, which takes
+    milliseconds instead of seconds for large results. Values other than
+    lists and dicts (including the DotMaps of jello 1.x) are kept as they
+    are, so each jello version formats (or rejects) them as usual.
+    """
+    remaining = budget
+    trimmed = False
+
+    def cost(value):
+        if isinstance(value, str):
+            return len(value)
+        if isinstance(value, (int, float)):
+            return len(repr(value))
+        return 1
+
+    def walk(value):
+        nonlocal remaining, trimmed
+        if isinstance(value, dict) and not (LEGACY_DOTMAP and isinstance(value, LEGACY_DOTMAP)):
+            copy = {}
+            for key, item in value.items():
+                if remaining <= 0:
+                    trimmed = True
+                    break
+                remaining -= cost(key)
+                copy[key] = walk(item)
+            return copy
+
+        if isinstance(value, list):
+            copy = []
+            for item in value:
+                if remaining <= 0:
+                    trimmed = True
+                    break
+                copy.append(walk(item))
+            return copy
+
+        remaining -= cost(value)
+        return value
+
+    return walk(data), trimmed
+
+
+def cut_output(text):
+    """Cut text to MAX_OUTPUT_CHARS at the end of a line. Returns the text and whether it was cut."""
+    if len(text) <= MAX_OUTPUT_CHARS:
+        return text, False
+
+    text = text[:MAX_OUTPUT_CHARS]
+    end = text.rfind('\n')
+    return (text[:end] if end > 0 else text), True
+
+
+def get_item_stats(item, output, truncated):
+    """`output` is the Viewer text for item, and `truncated` says whether it was cut"""
     items = 0
-    size = 0
 
     if isinstance(item, (bool, float, int, str)) or item is None:
         items = 1
@@ -67,33 +184,98 @@ def get_item_stats(item):
         items = len(item)
 
     if isinstance(item, str):
-        size = len(item)
+        size = str(len(item))
     elif isinstance(item, (float, int)) and not isinstance(item, bool):
-        size = len(str(item))
-    elif isinstance(item, list):
-        try:
-            size = len(''.join(item))
-        except Exception:
-            size = len(str(item))
-    elif isinstance(item, dict):
-        size = len(str(item))
+        size = str(len(str(item)))
+    elif isinstance(item, (list, dict)):
+        # the length of the JSON text, which is only known up to the cut
+        size = f'{MAX_OUTPUT_CHARS}+ (output truncated)' if truncated else str(len(output))
+    else:
+        size = '0'
 
     return to_formatted_text(HTML(f'<green><b>items:</b></green> {items}\n<green><b>item size:</b></green> {size}'))
 
 
+_NO_ITEM = object()
+
+
+def take_generator_items(generator):
+    """
+    Pull items from a generator one at a time, only until the Viewer is
+    full, so long-running or endless generators still show their first
+    items. Returns the items taken, their JSON Lines output, and whether
+    the generator had more items than were taken.
+    """
+    items = []
+    lines = []
+    total = 0
+    more = False
+
+    try:
+        for item in generator:
+            # jello 2.0.0+ already converts DotMaps back to dicts
+            if isinstance(item, DotMap):
+                item = item.toDict()
+
+            # one compact JSON line per item, like `jello -l`
+            line = json.dumps(item, separators=(',', ':'), ensure_ascii=False)
+            items.append(item)
+            lines.append(line)
+            total += len(line) + 1
+
+            if total >= MAX_OUTPUT_CHARS:
+                # stop here: the remaining items are never computed
+                more = next(generator, _NO_ITEM) is not _NO_ITEM
+                break
+    finally:
+        if hasattr(generator, 'close'):
+            generator.close()
+
+    return items, '\n'.join(lines), more
+
+
+def get_generator_stats(items, more):
+    count = f'{len(items)}+' if more else f'{len(items)}'
+    kind = 'generator (more items not shown)' if more else 'generator'
+    return to_formatted_text(HTML(f'<green><b>items:</b></green> {count}\n<green><b>type:</b></green> {kind}'))
+
+
 def get_json(query):
-    """Updates response, last_output, and status_text"""
+    """Updates response, last_output, status_text, and the schema if it is shown"""
     global last_output
     global status_text
     global response
+    global response_is_generator
+    global display_data
+    global schema_is_current
 
     try:
-        response = pyquery(jdata, query)
-        output = json_out.create_json(response)
+        result = pyquery(jdata, query)
 
-        # only return the first 10,000 chars for performance reasons for now
-        last_output = output[:10000]
-        status_text = get_item_stats(response)
+        if isinstance(result, collections.abc.Iterator):
+            # show generator output as JSON Lines, like `jello -l`
+            items, output, more = take_generator_items(result)
+            response = items
+            response_is_generator = True
+            # the schema of the items taken has the same _[0], _[1]... paths
+            # that `jello -s` prints for a generator
+            display_data = items
+            last_output = cut_output(output)[0]
+            status_text = get_generator_stats(items, more)
+
+        else:
+            # format first: if it fails, the last good output stays
+            data, trimmed = trim_for_display(result)
+            output, cut = cut_output(json_out.create_json(data))
+            response = result
+            response_is_generator = False
+            display_data = data
+            last_output = output
+            status_text = get_item_stats(response, last_output, trimmed or cut)
+
+        schema_is_current = False
+        if show_schema:
+            get_schema()
 
     except Exception as e:
         exception_name = e.__class__.__name__.replace('<', '').replace('>', '')
@@ -102,14 +284,13 @@ def get_json(query):
 
 
 def get_schema():
-    """Updates last_schema_output"""
+    """Updates last_schema_output. Only runs while the Schema window is shown."""
     global last_schema_output
-    global response
+    global schema_is_current
 
     try:
-        output = schema_out.create_schema(response)
-        # only return the first 10,000 chars for performance reasons for now
-        last_schema_output = output[:10000]
+        last_schema_output = cut_output(schema_out.create_schema(display_data))[0]
+        schema_is_current = True
     except Exception:
         pass
 
@@ -121,28 +302,36 @@ last_output = ''
 last_schema_output = ''
 status_text = ''
 response = None
+response_is_generator = False
+display_data = None
+schema_is_current = False
+show_schema = False
 get_json(query.text)
-get_schema()
 
 
 def get_completions():
     global response
-    if response:
-        if isinstance(response, (dict, DotMap)):
-            return list(response.keys())
-        if isinstance(response, list):
-            item_list = []
-            for i, item in enumerate(response):
-                item_list.append(f'[{i}]')
-            return item_list
+    try:
+        if response:
+            if isinstance(response, (dict, DotMap)):
+                # only string keys: the completer needs strings, and keys like
+                # 1 or None (e.g. from `{1: 1}`) can't be used with dot notation
+                return [key for key in response.keys() if isinstance(key, str)]
+            if isinstance(response, list):
+                item_list = []
+                for i, item in enumerate(response):
+                    item_list.append(f'[{i}]')
+                return item_list
+    except Exception:
+        # a completion problem should never crash the TUI
+        pass
 
     return []
 
 
 def update_viewer_window(event):
-    # get new JSON output
+    # get new JSON output and schema
     get_json(query.text)
-    get_schema()
 
     # re-render the viewer window
     global viewer_window
@@ -179,7 +368,10 @@ editor = Frame(title='Editor',
 
 
 # Viewer Window
+# The Viewer and Schema can be scrolled and copied from, but not
+# edited. (Setting .text from the code still works.)
 viewer_window = TextArea(text=last_output,
+                         read_only=True,
                          wrap_lines=False,
                          scrollbar=True,
                          focus_on_click=True,
@@ -189,7 +381,8 @@ viewer = Frame(title='Viewer',
 
 
 # Schema Window
-schema_window = TextArea(text=last_output,
+schema_window = TextArea(text=last_schema_output,
+                         read_only=True,
                          wrap_lines=False,
                          scrollbar=True,
                          focus_on_click=True,
@@ -197,21 +390,81 @@ schema_window = TextArea(text=last_output,
 schema = Frame(title='Schema',
                body=schema_window)
 
-show_schema = False
-
-
 @kb.add('c-s')
 def toggle_schema(event):
     global show_schema
     show_schema = not show_schema
+
+    # the schema is only built while the window is shown
+    if show_schema and not schema_is_current:
+        get_schema()
+        schema_window.text = last_schema_output
 
 
 # Status Window
 status_dimension = Dimension(min=2, max=2, preferred=2)
 status_window = Window(content=FormattedTextControl(status_text),
                        height=status_dimension)
-status = Frame(title='Status',
+status = Frame(title='Status (F1 or Ctrl-O: help)',
                body=status_window)
+
+
+# Help Window
+HELP_TEXT = '''\
+ F1 or Ctrl-O     Show or hide this help
+ Ctrl-Q, Ctrl-C   Quit and print the jello command
+ Ctrl-S           Show or hide the Schema window
+ Ctrl-\\           Move focus: Editor, Viewer, Schema
+ Tab              Complete key names and list indexes
+ Mouse            Click a window to focus it, or scroll it
+
+ Editor
+ Enter            New line (queries can have several lines)
+ Ctrl-A, Ctrl-E   Start, end of line
+ Alt-B, Alt-F     Back, forward one word
+ Ctrl-K           Delete to the end of the line
+ Ctrl-U           Delete to the start of the line
+ Ctrl-W           Delete the word before the cursor
+ Ctrl-Y           Paste what was last deleted or copied
+ Ctrl-_           Undo
+
+ Viewer and Schema (read-only)
+ Arrows, PgUp/Dn  Scroll
+ Ctrl-Space       Start selecting (or drag in the focused window)
+ Alt-W            Copy the selection, to paste in the Editor
+ Esc, q, F1 or Ctrl-O closes this help'''
+
+help_window = Window(content=FormattedTextControl(HELP_TEXT, focusable=True),
+                     width=Dimension(preferred=max(len(line) for line in HELP_TEXT.splitlines()) + 1),
+                     height=Dimension(preferred=len(HELP_TEXT.splitlines())))
+# in the title, so the help still fits in an 80x24 terminal
+help_title = (f"Help: jellex {jellex.__version__}, jello {getattr(jello, '__version__', 'unknown')}, "
+              f"py {'.'.join(str(n) for n in sys.version_info[:3])}")
+help_frame = Frame(title=help_title, body=help_window)
+
+show_help = False
+focus_before_help = None
+
+
+@kb.add('f1')
+@kb.add('c-o')
+def toggle_help(event):
+    global show_help, focus_before_help
+    if show_help:
+        close_help(event)
+    else:
+        show_help = True
+        focus_before_help = event.app.layout.current_window
+        event.app.layout.focus(help_window)
+
+
+@kb.add('escape', filter=has_focus(help_window))
+@kb.add('q', filter=has_focus(help_window))
+def close_help(event):
+    global show_help
+    show_help = False
+    if focus_before_help is not None:
+        event.app.layout.focus(focus_before_help)
 
 
 # Main Screen
@@ -227,13 +480,50 @@ root_container = HSplit(
     ]
 )
 
-layout = Layout(root_container)
-query.insert_text('_')
+# the help window opens on top of the other windows
+main_container = FloatContainer(
+    content=root_container,
+    floats=[Float(content=ConditionalContainer(help_frame, filter=Condition(lambda: show_help)))]
+)
+
+layout = Layout(main_container, focused_element=editor_window)
+
+# Set the starting query with the cursor at the end. (insert_text() would
+# start the completer, which needs a running event loop on Python 3.14+.)
+query.document = Document('_')
+
+
+def create_app_input():
+    """
+    Read keys from the terminal when the data came from STDIN. (On Windows,
+    prompt-toolkit already reads from the console when STDIN is a pipe.)
+    """
+    if not data_from_stdin or sys.platform == 'win32':
+        return None
+
+    # Open the terminal's own device (e.g. /dev/ttys003) rather than /dev/tty:
+    # the macOS event loop (kqueue) cannot wait on /dev/tty and fails with
+    # "OSError: [Errno 22] Invalid argument".
+    tty_path = '/dev/tty'
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream.isatty():
+                tty_path = os.ttyname(stream.fileno())
+                break
+        except (AttributeError, ValueError, OSError):
+            pass
+
+    try:
+        return create_input(open(tty_path))
+    except OSError as e:
+        print(f'jellex: There is no terminal to read keys from:\n        {e}', file=sys.stderr)
+        sys.exit(1)
 
 
 # Application
 app = Application(key_bindings=kb,
                   layout=layout,
+                  input=create_app_input(),
                   mouse_support=True,
                   full_screen=True)
 
@@ -249,12 +539,17 @@ def main():
     result = app.run()
     result = result.replace("'", '"').strip()
 
+    # -l: print generator results as they are produced, like the Viewer does
+    # -e: start with no data, as jellex did
+    flags = ('l' if response_is_generator else '') + ('e' if empty_data else '')
+    jello_cmd = f'jello -{flags}' if flags else 'jello'
+
     if result == '' or result == '_':
-        print(f"Your query:\n\njello _\n")
+        print(f"Your query:\n\n{jello_cmd} _\n")
     elif '\n' in result:
-        print(f"Your query:\n\njello '\\\n{result}'\n")
+        print(f"Your query:\n\n{jello_cmd} '\\\n{result}'\n")
     else:
-        print(f"Your query:\n\njello '{result}'\n")
+        print(f"Your query:\n\n{jello_cmd} '{result}'\n")
 
 
 if __name__ == '__main__':

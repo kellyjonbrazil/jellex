@@ -1,5 +1,18 @@
 jellex changelog
 
+20261202 v0.7.0
+- Show generator results (e.g. queries that use `yield`, new in jello v2.0.0) as JSON Lines. Items are produced only until the Viewer is full, so endless generators work
+- Suggest `jello -l` for generator queries on exit
+- Fix startup crash on Python 3.14
+- Fix startup crash with jello v2.1.0 (No module named 'jello.dotmap')
+- Show the jello version, Python version, and Python path in `-v` output
+- Read data from STDIN when no file is given, or start with no data (like `jello -e`) when STDIN is a terminal
+- Add a Help window with the keyboard shortcuts and the jellex, jello, and Python versions: press F1 or Ctrl-O
+- Fix crash in tab completion when a query returns a dict with keys that are not strings (e.g. `{1: 1}`)
+- Faster queries on large data: only the part of the result shown in the Viewer and Schema windows is formatted (8.8s to 0.9s per keystroke for a 35MB file), and the schema is only built while the Schema window is shown
+- Cut long output at the end of a line, and show `item size: 10000+ (output truncated)` in the Status window when it is cut. For lists and dicts, `item size` is now the length of the JSON text
+- Make the Viewer and Schema windows read-only. Text can still be selected and copied (Ctrl-Space or mouse drag, then Alt-W) and pasted in the Editor (Ctrl-Y)
+
 20231023 v0.5.7
 - Hardcode prompt-toolkit version
 

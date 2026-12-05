@@ -19,7 +19,7 @@ pip install jellex
 
 ## Usage
 ```
-jellex FILE
+jellex [FILE]
 ```
 
 Examples:
@@ -27,10 +27,17 @@ Examples:
 $ jellex file.json
 ```
 
+or with data from STDIN:
+```
+$ git log | jc --git-log | jellex
+```
+
 or with process substitution:
 ```
 $ jellex <(git log | jc --git-log)
 ```
+
+Without a file or piped data, `jellex` starts with no data (`_` is an empty dict, like `jello -e`), so you can try out queries that build their own data.
 
 An Editor window displays on the left and a Viewer window displays on the right. A Schema view can be toggled on the right and a Status window displays on the bottom.
 
@@ -42,9 +49,13 @@ Tab completions are available for current context list indicies and key names.
 
 Use `CTRL-\` to toggle the focus between the Editor, Viewer, and Schema windows.
 
+The Viewer and Schema windows are read-only. You can scroll them, and select text with `CTRL-SPACE` (or by dragging the mouse) and copy it with `ALT-W`, then paste it in the Editor with `CTRL-Y`.
+
 Use `CTRL-S` to toggle the Schema window.
 
 Use `CTRL-Q` or `CTRL-C`to exit.
+
+Press `F1` or `CTRL-O` to show a Help window with all keyboard shortcuts. (On a Mac keyboard, `F1` may need the `fn` key.)
 
 > Note: Reserved key names that cannot be accessed using dot notation can be accessed via standard python dictionary notation. (e.g. `_.foo["get"]` instead of `_.foo.get`)
 
