@@ -1,5 +1,6 @@
 """jellex - query JSON at the command line with python syntax"""
 
+import os
 import sys
 import argparse
 import collections.abc
@@ -351,8 +352,20 @@ def create_app_input():
     if not data_from_stdin or sys.platform == 'win32':
         return None
 
+    # Open the terminal's own device (e.g. /dev/ttys003) rather than /dev/tty:
+    # the macOS event loop (kqueue) cannot wait on /dev/tty and fails with
+    # "OSError: [Errno 22] Invalid argument".
+    tty_path = '/dev/tty'
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream.isatty():
+                tty_path = os.ttyname(stream.fileno())
+                break
+        except (AttributeError, ValueError, OSError):
+            pass
+
     try:
-        return create_input(open('/dev/tty'))
+        return create_input(open(tty_path))
     except OSError as e:
         print(f'jellex: There is no terminal to read keys from:\n        {e}', file=sys.stderr)
         sys.exit(1)
