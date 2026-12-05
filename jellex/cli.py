@@ -18,6 +18,10 @@ except ImportError:
     class DotMap:
         pass
 
+# The DotMap library of jello < 2.1.0 (not the jello 2.1.0 shim). jello 1.x
+# prints a DotMap inside a new dict or list as {} (jello #75).
+LEGACY_DOTMAP = DotMap if DotMap.__module__ == 'jello.dotmap' else None
+
 from pygments.lexers import JsonLexer
 from pygments.lexers.python import PythonLexer
 from pygments.lexers.javascript import JavascriptLexer
@@ -105,13 +109,74 @@ del input_text
 json_out = Json()
 schema_out = Schema()
 
-# only render the first 10,000 chars for performance reasons for now
+# The Viewer and Schema windows show at most this many characters, and only
+# the data needed for them is formatted, so queries on large data stay fast.
 MAX_OUTPUT_CHARS = 10000
 
 
-def get_item_stats(item):
+def trim_for_display(data, budget=MAX_OUTPUT_CHARS):
+    """
+    Return a copy of data with its lists and dicts cut short after about
+    `budget` characters of output, and whether anything was cut.
+
+    The JSON and schema output of the copy start with the same `budget`
+    characters as the output of the whole data: each value counts no more
+    characters than it prints, and nothing is cut until the count reaches
+    `budget`. So the copy can be formatted instead of the data, which takes
+    milliseconds instead of seconds for large results. Values other than
+    lists and dicts (including the DotMaps of jello 1.x) are kept as they
+    are, so each jello version formats (or rejects) them as usual.
+    """
+    remaining = budget
+    trimmed = False
+
+    def cost(value):
+        if isinstance(value, str):
+            return len(value)
+        if isinstance(value, (int, float)):
+            return len(repr(value))
+        return 1
+
+    def walk(value):
+        nonlocal remaining, trimmed
+        if isinstance(value, dict) and not (LEGACY_DOTMAP and isinstance(value, LEGACY_DOTMAP)):
+            copy = {}
+            for key, item in value.items():
+                if remaining <= 0:
+                    trimmed = True
+                    break
+                remaining -= cost(key)
+                copy[key] = walk(item)
+            return copy
+
+        if isinstance(value, list):
+            copy = []
+            for item in value:
+                if remaining <= 0:
+                    trimmed = True
+                    break
+                copy.append(walk(item))
+            return copy
+
+        remaining -= cost(value)
+        return value
+
+    return walk(data), trimmed
+
+
+def cut_output(text):
+    """Cut text to MAX_OUTPUT_CHARS at the end of a line. Returns the text and whether it was cut."""
+    if len(text) <= MAX_OUTPUT_CHARS:
+        return text, False
+
+    text = text[:MAX_OUTPUT_CHARS]
+    end = text.rfind('\n')
+    return (text[:end] if end > 0 else text), True
+
+
+def get_item_stats(item, output, truncated):
+    """`output` is the Viewer text for item, and `truncated` says whether it was cut"""
     items = 0
-    size = 0
 
     if isinstance(item, (bool, float, int, str)) or item is None:
         items = 1
@@ -119,16 +184,14 @@ def get_item_stats(item):
         items = len(item)
 
     if isinstance(item, str):
-        size = len(item)
+        size = str(len(item))
     elif isinstance(item, (float, int)) and not isinstance(item, bool):
-        size = len(str(item))
-    elif isinstance(item, list):
-        try:
-            size = len(''.join(item))
-        except Exception:
-            size = len(str(item))
-    elif isinstance(item, dict):
-        size = len(str(item))
+        size = str(len(str(item)))
+    elif isinstance(item, (list, dict)):
+        # the length of the JSON text, which is only known up to the cut
+        size = f'{MAX_OUTPUT_CHARS}+ (output truncated)' if truncated else str(len(output))
+    else:
+        size = '0'
 
     return to_formatted_text(HTML(f'<green><b>items:</b></green> {items}\n<green><b>item size:</b></green> {size}'))
 
@@ -140,8 +203,8 @@ def take_generator_items(generator):
     """
     Pull items from a generator one at a time, only until the Viewer is
     full, so long-running or endless generators still show their first
-    items. Returns the items taken, their JSON Lines output, their schema,
-    and whether the generator had more items than were taken.
+    items. Returns the items taken, their JSON Lines output, and whether
+    the generator had more items than were taken.
     """
     items = []
     lines = []
@@ -168,9 +231,7 @@ def take_generator_items(generator):
         if hasattr(generator, 'close'):
             generator.close()
 
-    # the schema of the items taken has the same _[0], _[1]... paths that
-    # `jello -s` prints for a generator
-    return items, '\n'.join(lines), schema_out.create_schema(items), more
+    return items, '\n'.join(lines), more
 
 
 def get_generator_stats(items, more):
@@ -180,32 +241,41 @@ def get_generator_stats(items, more):
 
 
 def get_json(query):
-    """Updates response, last_output, last_schema_output, and status_text"""
+    """Updates response, last_output, status_text, and the schema if it is shown"""
     global last_output
-    global last_schema_output
     global status_text
     global response
     global response_is_generator
+    global display_data
+    global schema_is_current
 
     try:
         result = pyquery(jdata, query)
 
         if isinstance(result, collections.abc.Iterator):
             # show generator output as JSON Lines, like `jello -l`
-            items, output, schema, more = take_generator_items(result)
+            items, output, more = take_generator_items(result)
             response = items
             response_is_generator = True
-            last_output = output[:MAX_OUTPUT_CHARS]
-            last_schema_output = schema[:MAX_OUTPUT_CHARS]
+            # the schema of the items taken has the same _[0], _[1]... paths
+            # that `jello -s` prints for a generator
+            display_data = items
+            last_output = cut_output(output)[0]
             status_text = get_generator_stats(items, more)
-            return
 
-        response = result
-        response_is_generator = False
-        output = json_out.create_json(response)
-        last_output = output[:MAX_OUTPUT_CHARS]
-        status_text = get_item_stats(response)
-        get_schema()
+        else:
+            # format first: if it fails, the last good output stays
+            data, trimmed = trim_for_display(result)
+            output, cut = cut_output(json_out.create_json(data))
+            response = result
+            response_is_generator = False
+            display_data = data
+            last_output = output
+            status_text = get_item_stats(response, last_output, trimmed or cut)
+
+        schema_is_current = False
+        if show_schema:
+            get_schema()
 
     except Exception as e:
         exception_name = e.__class__.__name__.replace('<', '').replace('>', '')
@@ -214,13 +284,13 @@ def get_json(query):
 
 
 def get_schema():
-    """Updates last_schema_output"""
+    """Updates last_schema_output. Only runs while the Schema window is shown."""
     global last_schema_output
-    global response
+    global schema_is_current
 
     try:
-        output = schema_out.create_schema(response)
-        last_schema_output = output[:MAX_OUTPUT_CHARS]
+        last_schema_output = cut_output(schema_out.create_schema(display_data))[0]
+        schema_is_current = True
     except Exception:
         pass
 
@@ -233,6 +303,9 @@ last_schema_output = ''
 status_text = ''
 response = None
 response_is_generator = False
+display_data = None
+schema_is_current = False
+show_schema = False
 get_json(query.text)
 
 
@@ -313,13 +386,15 @@ schema_window = TextArea(text=last_output,
 schema = Frame(title='Schema',
                body=schema_window)
 
-show_schema = False
-
-
 @kb.add('c-s')
 def toggle_schema(event):
     global show_schema
     show_schema = not show_schema
+
+    # the schema is only built while the window is shown
+    if show_schema and not schema_is_current:
+        get_schema()
+        schema_window.text = last_schema_output
 
 
 # Status Window
