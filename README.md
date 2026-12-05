@@ -19,7 +19,7 @@ pip install jellex
 
 ## Usage
 ```
-jellex FILE
+jellex [FILE]
 ```
 
 Examples:
@@ -27,10 +27,17 @@ Examples:
 $ jellex file.json
 ```
 
+or with data from STDIN:
+```
+$ git log | jc --git-log | jellex
+```
+
 or with process substitution:
 ```
 $ jellex <(git log | jc --git-log)
 ```
+
+Without a file or piped data, `jellex` starts with no data (`_` is an empty dict, like `jello -e`), so you can try out queries that build their own data.
 
 An Editor window displays on the left and a Viewer window displays on the right. A Schema view can be toggled on the right and a Status window displays on the bottom.
 

@@ -36,6 +36,7 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.bindings.focus import focus_next
 from prompt_toolkit.lexers import PygmentsLexer
 from prompt_toolkit.filters import Condition
+from prompt_toolkit.input.defaults import create_input
 
 
 class VersionAction(argparse.Action):
@@ -62,27 +63,44 @@ parser = argparse.ArgumentParser(prog='jellex',
                                  description='Interactive JSON Explorer using Python syntax.')
 parser.add_argument('-v', '--version', action=VersionAction,
                     help='version information')
-parser.add_argument('filename',
-                    help='JSON or JSON Lines file to open')
+parser.add_argument('filename', nargs='?',
+                    help='JSON or JSON Lines file to open. Without it, jellex reads STDIN, '
+                         'or starts with no data when STDIN is a terminal')
 args = parser.parse_args()
 
 opts.nulls = True
 
+# read the data from STDIN only when there is no file and STDIN is not a terminal
+data_from_stdin = not args.filename and sys.stdin is not None and not sys.stdin.isatty()
+
 try:
-    with open(args.filename) as file:
-        file_text = file.read()
+    if args.filename:
+        with open(args.filename) as file:
+            input_text = file.read()
+    elif data_from_stdin:
+        input_text = sys.stdin.read()
+    else:
+        input_text = ''
 
 except Exception as e:
-    print(f'jellex: There was a problem opening that file:\n        {e}', file=sys.stderr)
+    source = 'that file' if args.filename else 'STDIN'
+    print(f'jellex: There was a problem reading {source}:\n        {e}', file=sys.stderr)
     sys.exit(1)
 
-try:
-    jdata = load_json(file_text)
-except JSONDecodeError:
-    print('jellex: That was not a JSON or JSON Lines file.', file=sys.stderr)
-    sys.exit(1)
+# with no data, `_` is an empty dict, like `jello -e`
+empty_data = not input_text.strip()
 
-del file_text
+if empty_data:
+    jdata = {}
+else:
+    try:
+        jdata = load_json(input_text)
+    except JSONDecodeError:
+        source = 'That was not a JSON or JSON Lines file' if args.filename else 'STDIN was not JSON or JSON Lines'
+        print(f'jellex: {source}.', file=sys.stderr)
+        sys.exit(1)
+
+del input_text
 json_out = Json()
 schema_out = Schema()
 
@@ -325,9 +343,25 @@ layout = Layout(root_container)
 query.document = Document('_')
 
 
+def create_app_input():
+    """
+    Read keys from the terminal when the data came from STDIN. (On Windows,
+    prompt-toolkit already reads from the console when STDIN is a pipe.)
+    """
+    if not data_from_stdin or sys.platform == 'win32':
+        return None
+
+    try:
+        return create_input(open('/dev/tty'))
+    except OSError as e:
+        print(f'jellex: There is no terminal to read keys from:\n        {e}', file=sys.stderr)
+        sys.exit(1)
+
+
 # Application
 app = Application(key_bindings=kb,
                   layout=layout,
+                  input=create_app_input(),
                   mouse_support=True,
                   full_screen=True)
 
@@ -343,8 +377,10 @@ def main():
     result = app.run()
     result = result.replace("'", '"').strip()
 
-    # print generator results as they are produced, like the Viewer does
-    jello_cmd = 'jello -l' if response_is_generator else 'jello'
+    # -l: print generator results as they are produced, like the Viewer does
+    # -e: start with no data, as jellex did
+    flags = ('l' if response_is_generator else '') + ('e' if empty_data else '')
+    jello_cmd = f'jello -{flags}' if flags else 'jello'
 
     if result == '' or result == '_':
         print(f"Your query:\n\n{jello_cmd} _\n")

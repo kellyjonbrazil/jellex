@@ -6,6 +6,7 @@ jellex changelog
 - Fix startup crash on Python 3.14
 - Fix startup crash with jello v2.1.0 (No module named 'jello.dotmap')
 - Show the jello version, Python version, and Python path in `-v` output
+- Read data from STDIN when no file is given, or start with no data (like `jello -e`) when STDIN is a terminal
 
 20231023 v0.5.7
 - Hardcode prompt-toolkit version
