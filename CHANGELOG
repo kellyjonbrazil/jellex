@@ -1,6 +1,6 @@
 jellex changelog
 
-20261202 v0.7.0
+20261206 v1.0.0
 - Show generator results (e.g. queries that use `yield`, new in jello v2.0.0) as JSON Lines. Items are produced only until the Viewer is full, so endless generators work
 - Suggest `jello -l` for generator queries on exit
 - Fix startup crash on Python 3.14
@@ -19,6 +19,7 @@ jellex changelog
 - Scroll the Editor, Viewer, and Schema windows left and right with Shift + mouse wheel, a horizontal wheel, or a sideways trackpad swipe
 - Scroll the Viewer (or the Schema, when it has focus) left and right by half its width with Shift-Left and Shift-Right, also while typing in the Editor
 - Allow newer prompt-toolkit versions (was pinned to 3.0.36), e.g. so jellex installs alongside IPython (#9)
+- Require Python 3.11 or newer
 
 20231023 v0.5.7
 - Hardcode prompt-toolkit version
