@@ -194,11 +194,12 @@ class TuiTests(unittest.TestCase):
         tui = self.start()
         tui.key('backspace')
         start = time.monotonic()
-        # each keystroke used to wait for the query: 4 seconds per keystroke
-        # once the query is complete
-        tui.type('__import__("time").sleep(4) or 1 + 1')
-        self.assertEqual("jello '__import__(\"time\").sleep(4) or 1 + 1'", tui.quit())
-        self.assertLess(time.monotonic() - start, 4)
+        # each keystroke used to wait for the query: 20 seconds per keystroke
+        # once the query is complete. Typing takes about 2 seconds, more on a
+        # slow CI runner.
+        tui.type('__import__("time").sleep(20) or 1 + 1')
+        self.assertEqual("jello '__import__(\"time\").sleep(20) or 1 + 1'", tui.quit())
+        self.assertLess(time.monotonic() - start, 10)
 
     def test_running_query_is_shown(self):
         tui = self.start()

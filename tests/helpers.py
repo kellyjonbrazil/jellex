@@ -16,6 +16,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import jello
@@ -30,13 +31,22 @@ HAS_PTY = sys.platform != 'win32'
 
 
 def cli():
-    """Import jellex.cli with the fixture file, once."""
+    """
+    Import jellex.cli with the fixture file, once. Its Application gets
+    prompt-toolkit's dummy input and output: the test runner may have no
+    terminal (on Windows, creating the console output then fails), and these
+    tests do not draw the TUI.
+    """
     if 'jellex.cli' not in sys.modules:
+        from prompt_toolkit.application import create_app_session
+        from prompt_toolkit.input import DummyInput
+        from prompt_toolkit.output import DummyOutput
+
         saved_argv = sys.argv
         sys.argv = ['jellex', DATA_FILE]
         try:
-            # prompt-toolkit warns when the test runner's STDIN is not a terminal
-            with contextlib.redirect_stderr(io.StringIO()):
+            with create_app_session(input=DummyInput(), output=DummyOutput()), \
+                    contextlib.redirect_stderr(io.StringIO()):
                 import jellex.cli  # noqa: F401
         finally:
             sys.argv = saved_argv
@@ -109,6 +119,22 @@ def run_startup(args, stdin=None, controlling_tty=True, tty_stdout=False, env=No
     else:
         stdin_arg, input_bytes = subprocess.PIPE, stdin
 
+    # Keep reading the terminal while the child runs. On macOS a session
+    # leader that exits waits for its terminal output to drain, even when
+    # killed: if nothing reads it, the child never exits.
+    stop_draining = threading.Event()
+
+    def drain():
+        while not stop_draining.is_set():
+            ready, _, _ = select.select([master], [], [], 0.05)
+            if ready:
+                try:
+                    os.read(master, 65536)
+                except OSError:
+                    return
+
+    drainer = threading.Thread(target=drain, daemon=True)
+    drainer.start()
     try:
         proc = subprocess.run([sys.executable, '-c', _STARTUP_SCRIPT],
                               input=input_bytes,
@@ -127,6 +153,8 @@ def run_startup(args, stdin=None, controlling_tty=True, tty_stdout=False, env=No
                 state = json.loads(text)
         return proc.returncode, stderr, state, tty_path
     finally:
+        stop_draining.set()
+        drainer.join()
         os.close(master)
         os.close(slave)
         os.unlink(out_file.name)
